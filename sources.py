@@ -263,8 +263,11 @@ def _text(st, url, params=None, cap=2_000_000):
 def _parse(st, url):
     p, text = _Page(), _text(st, url)
     p.feed(text)
+    p.text = text
     m = re.search(r'"@type":"TVSeries"[^}]*?"name":"([^"]+)"', text) or re.search(r"<title>(.*?)</title>", text, re.S)
     p.show = (json.loads(f'"{m.group(1)}"') if m and m.re.pattern.startswith('"@') else m.group(1).strip()) if m else ""
+    if urlparse(url).path.startswith("/media/"):
+        p.show = re.sub(r"^Ver\s+|\s+Online\b.*$", "", p.show)  # "Ver X Online Sub Español en HD - AnimeAV1" -> "X"
     m = re.search(r'"@type":"TVSeries"[^}]*?"url":"([^"]+)"', text)
     if m:
         u = m.group(1).replace("\\/", "/")
@@ -299,6 +302,23 @@ def _embed(href):
         return f"https://www.mp4upload.com/embed-{u.path[1:]}.html"
 
 
+def _media_eps(text, url):
+    """Webs tipo /media/<serie>/<n> (animeav1): los episodios son enlaces numerados; se leen como texto, sin JavaScript."""
+    m = re.match(r"(/media/[\w-]+)(?:/\d+)?/?$", urlparse(url).path)
+    if not m:
+        return []
+    nums = sorted({int(n) for n in re.findall(re.escape(m.group(1)) + r'/(\d+)"', text)})
+    return [{"title": f"Episodio {n}", "qualities": None, "subs": [], "html": urljoin(url, f"{m.group(1)}/{n}")} for n in nums]
+
+
+def _embeds_blob(text):
+    """Bloque embeds:{SUB:[{server:"X",url:"..."}],DUB:[...]} de la página -> [(etiqueta, url)] de los reproductores que yt-dlp resuelve."""
+    LANG = {"SUB": "Subtitulado", "DUB": "Doblado"}
+    m = re.search(r"embeds:\{(.*?)\},downloads:", text, re.S)
+    return [(f"{LANG.get(lang, lang)} · {srv}", u) for lang, blk in re.findall(r"(\w+):\[(.*?)\]", m.group(1) if m else "", re.S)
+            for srv, u in re.findall(r'server:"([^"]+)",url:"([^"]+)"', blk) if (urlparse(u).hostname or "").endswith(EMBED_HOSTS)]
+
+
 def _html_fill(ep, p, base):
     srcs = [urljoin(base, v) for v in p.videos]
     labels = p.tabs if len(p.tabs) == len(srcs) else [os.path.basename(urlparse(v).path) or "video" for v in srcs]
@@ -307,6 +327,7 @@ def _html_fill(ep, p, base):
     q += [(t or os.path.basename(urlparse(h).path), urljoin(base, h)) for t, h in p.files if urlparse(urljoin(base, h)).hostname == host]
     LANG = {"SUB": "Subtitulado", "LAT": "Latino (doblado)"}
     emb = list(dict.fromkeys((f"{LANG.get(lang, lang)} · {srv}", e) for srv, lang, h in p.dls if (e := _embed(h))))  # la página repite la tabla
+    emb = list(dict.fromkeys(emb + _embeds_blob(getattr(p, "text", ""))))
     ep["qualities"], ep["subs"], ep["dl"] = q + emb, [], not srcs and not emb  # sin <video> ni embed: hay que descargar
 
 
@@ -316,6 +337,8 @@ def _html_eps(p, url):
         seen = sorted({urljoin(url, h) for _, h in p.links if "/watch/" in h and urlparse(urljoin(url, h)).hostname == host}, key=natural_key)
         if seen:
             return [{"title": "Episodio " + u.rsplit("-", 1)[-1], "qualities": None, "subs": [], "html": u} for u in seen]
+    if eps := _media_eps(getattr(p, "text", ""), url):
+        return eps
     if p.eps:  # página de episodio con lista de "otros episodios": cada uno se resuelve al reproducir
         return [{"title": t or h, "qualities": None, "subs": [], "html": urljoin(url, h)}
                 for t, h in p.eps if urlparse(urljoin(url, h)).hostname == host]
@@ -340,7 +363,7 @@ def html_load(st, url):
     p = _parse(st, url)
     eps = Eps(_html_eps(p, url))
     eps.search = p.search
-    series = p.series_url or (url if urlparse(url).path.startswith("/anime/") else "")
+    series = p.series_url or (url if urlparse(url).path.startswith(("/anime/", "/media/")) else "")
     for e in eps:
         e.update(show=p.show, series_url=series, cover=p.cover)
     return eps

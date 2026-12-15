@@ -81,4 +81,7 @@ root = B._clean({"name": "", "folders": [{"name": "a", "folders": [], "items": [
 assert B.find(root, "https://h/x")[0] == ("a",) and not B.find(root, "http://h/y")
 B.new_folder(root, ("a",), "b"); B.add(root, ("a", "b"), "t", "https://h/x")
 assert B.find(root, "https://h/x")[0] == ("a", "b") and len(B.folder(root, ("a",))["items"]) == 0
+blob = 'x embeds:{SUB:[{server:"Voe",url:"https://voe.sx/e/a"},{server:"HLS",url:"https://zilla.net/p/1"}],DUB:[{server:"MP4Upload",url:"https://www.mp4upload.com/embed-b.html"}]},downloads:{}'
+assert S._embeds_blob(blob) == [("Subtitulado · Voe", "https://voe.sx/e/a"), ("Doblado · MP4Upload", "https://www.mp4upload.com/embed-b.html")]
+assert [e["title"] for e in S._media_eps('href="/media/x/2" href="/media/x/10" href="/media/x/2"', "https://h.com/media/x")] == ["Episodio 2", "Episodio 10"]
 print("OK")
