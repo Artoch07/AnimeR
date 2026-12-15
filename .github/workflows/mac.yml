@@ -9,7 +9,7 @@ permissions:
   contents: write
 jobs:
   mac:
-    runs-on: macos-latest   # Apple Silicon: no vale para Mac con Intel
+    runs-on: macos-26   # Apple Silicon (macos-latest se quedaba sin runner): no vale para Mac con Intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
