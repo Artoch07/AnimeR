@@ -1,27 +1,30 @@
 """Ajustes y estado de reanudación en JSON ligero (~/.zeroweb_player/)."""
 import json
+import sys
 from pathlib import Path
 
 DIR = Path.home() / ".zeroweb_player"
 SETTINGS_FILE = DIR / "settings.json"
 RESUME_FILE = DIR / "resume.json"
 HISTORY_FILE = DIR / "history.json"  # {sitio: {serie: {"url": último episodio, "eps": {url: {"title", "seen"}}}}}
-DOWNLOADS = Path.home() / "Videos" / "AnimeR_animes"  # episodios descargados, a la vista del usuario (Vídeos)
-_OLD = DOWNLOADS.with_name("ZeroWebPlayer")
+DOWNLOADS = Path.home() / ("Vídeos" if sys.platform == "darwin" else "Videos") / "AnimeR_animes"  # episodios descargados, a la vista del usuario
+_OLD = [Path.home() / "Videos" / n for n in ("ZeroWebPlayer", "AnimeR_animes")]  # carpetas de versiones anteriores
 
 
 def _migrate():
-    """Versiones anteriores guardaban en Vídeos/ZeroWebPlayer: se renombra y se corrigen las rutas del índice."""
-    if not _OLD.is_dir() or DOWNLOADS.exists():
+    """Versiones anteriores guardaban en otra carpeta: se mueve y se corrigen las rutas del índice."""
+    old = next((o for o in _OLD if o != DOWNLOADS and o.is_dir()), None)
+    if not old or DOWNLOADS.exists():
         return
     try:
-        _OLD.rename(DOWNLOADS)
+        DOWNLOADS.parent.mkdir(exist_ok=True)
+        old.rename(DOWNLOADS)
         idx = DIR / "downloads.json"
         if idx.is_file():
             d = json.loads(idx.read_text(encoding="utf-8"))
             for e in d.values():
-                if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].startswith(str(_OLD)):
-                    e["path"] = str(DOWNLOADS) + e["path"][len(str(_OLD)):]
+                if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].startswith(str(old)):
+                    e["path"] = str(DOWNLOADS) + e["path"][len(str(old)):]
             idx.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     except (OSError, ValueError):  # carpeta en uso: se intentará en el próximo arranque
         pass
