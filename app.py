@@ -593,7 +593,7 @@ class Player(QMainWindow):
                         ("N", lambda: self.step(1)), ("P", lambda: self.step(-1)), ("F", self.fullscreen),
                         ("Esc", lambda: self.isFullScreen() and self.fullscreen()),
                         ("Up", lambda: self.vol.setValue(self.vol.value() + 5)), ("Down", lambda: self.vol.setValue(self.vol.value() - 5)),
-                        ("M", lambda: self.player.audio_toggle_mute()), ("I", lambda: self.seek(85000))):
+                        ("M", lambda: self.player.audio_toggle_mute()), ("G", self.goto_ep), ("I", lambda: self.seek(85000))):
             QShortcut(QKeySequence(key), self, activated=fn)
 
         self.timer = QTimer(self, interval=500, timeout=self.tick)
@@ -700,7 +700,21 @@ class Player(QMainWindow):
                 self.enqueue(e)
         self.list.setCurrentRow(i)
         self.status.showMessage("Preparando el vídeo… (puede tardar)")
-        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 else None)
+        def next_server(msg, t=self.token):  # como ani-cli: si un servidor falla se prueba el siguiente antes de rendirse
+            nxt, qs = new.get("qsel", qidx) + 1, new.get("qualities") or []
+            if t == self.token and nxt < len(qs):
+                self.status.showMessage(f"{qs[nxt - 1][0]} falló, probando {qs[nxt][0]}…", 8000)
+                self.play(i, nxt, seek)
+            else:
+                self.status.showMessage(msg, 10000)
+        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 else None, bad=next_server)
+
+    def goto_ep(self):
+        """Saltar a un episodio por su número (series largas), como el selector de ani-cli."""
+        n, ok = QInputDialog.getInt(self, "Ir al episodio", "Número de episodio:", max(self.i, 0) + 1, 1, max(len(self.eps), 1))
+        if ok and self.eps:
+            hit = next((k for k, e in enumerate(self.eps) if re.search(rf"(?<!\d){n}\D*$", e["title"])), n - 1)
+            self.play(min(hit, len(self.eps) - 1))
 
     def start(self, token, i, qidx, seek, url):
         if token != self.token:
