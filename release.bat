@@ -1,5 +1,14 @@
 @echo off
-rem Uso: release.bat 1.1.0   -> sube la version, etiqueta y empuja; GitHub compila Windows+Mac y publica la Release.
+rem Uso: release.bat 1.1.0
+rem Sube la version, compila el .exe aqui, publica la Release de Windows y GitHub anade la de Mac despues (workflow Mac).
 if "%1"=="" (echo Uso: release.bat X.Y.Z & exit /b 1)
-python -c "import re,sys;p='update.py';s=open(p,encoding='utf-8').read();open(p,'w',encoding='utf-8').write(re.sub(r'VERSION = \"[\d.]+\"','VERSION = \"%1\"',s,1))" || exit /b 1
-git add -A && git commit -m "AnimeR %1" && git tag v%1 && git push && git push origin v%1
+cd /d "%~dp0"
+python -c "import re;p='update.py';s=open(p,encoding='utf-8').read();open(p,'w',encoding='utf-8').write(re.sub(r'VERSION = \"[\d.]+\"','VERSION = \"%1\"',s,1))" || exit /b 1
+python test_sources.py && python test_proxy.py && python test_update.py || exit /b 1
+.venv\Scripts\pip install -q pyinstaller pillow || exit /b 1
+.venv\Scripts\pyinstaller --noconfirm AnimeR.spec || exit /b 1
+copy /y dist\AnimeR.exe AnimeR-windows.exe >nul
+python -c "import hashlib;print(hashlib.sha256(open('AnimeR-windows.exe','rb').read()).hexdigest(),'*AnimeR-windows.exe')" > AnimeR-windows.exe.sha256
+git add -A && git commit -m "AnimeR %1" && git push || exit /b 1
+gh release create v%1 AnimeR-windows.exe AnimeR-windows.exe.sha256 --title "AnimeR %1" --generate-notes
+del AnimeR-windows.exe AnimeR-windows.exe.sha256

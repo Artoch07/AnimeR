@@ -4,3 +4,4 @@ dist/
 __pycache__/
 *.new
 *.old
+AnimeR-windows.exe*
