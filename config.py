@@ -10,7 +10,8 @@ DOWNLOADS = Path.home() / "Videos" / "ZeroWebPlayer"  # episodios descargados, a
 
 DEFAULTS = {
     "proxy": "",  # p.ej. http://127.0.0.1:8080 o socks5://127.0.0.1:9050
-    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "s4.anilist.co"],
+    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "voe.sx", "s4.anilist.co"],
+    "search_site": "",     # web con buscador usada por última vez: escribir un nombre busca ahí
     "ephemeral": False,
     "autoplay": True,
     "check_updates": True,  # avisar al arrancar si hay versión nueva en GitHub

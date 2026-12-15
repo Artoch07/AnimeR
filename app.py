@@ -400,7 +400,7 @@ class Player(QMainWindow):
 
         # --- UI ---
         self.url = QLineEdit()
-        self.url.setPlaceholderText("Pega la URL de una web (si tiene buscador aparece a la derecha) o escribe un nombre para buscar en Archive.org")
+        self.url.setPlaceholderText("Pega la URL de una web (si tiene buscador aparece a la derecha) o escribe un nombre para buscar en tu última web (ia:nombre = Archive.org)")
         self.url.returnPressed.connect(self.load)
         self.bar = QWidget()
         bl = QHBoxLayout(self.bar)
@@ -668,6 +668,9 @@ class Player(QMainWindow):
         self.eps = eps
         self.search = getattr(eps, "search", None)
         self.sbox.setVisible(bool(self.search))
+        if self.search and self.source.startswith("https://"):  # recordar la web: luego basta escribir un nombre
+            u = urlparse(self.source)
+            self.st["search_site"] = f"{u.scheme}://{u.netloc}/"
         self.fill_list()
         self.tabs.setCurrentWidget(self.eppanel)
         self.status.showMessage(f"{len(eps)} resultados" if eps and eps[0].get("open") else f"{len(eps)} episodios" if eps else "Usa el buscador de la derecha")
@@ -675,6 +678,11 @@ class Player(QMainWindow):
             return
         idx = next((n for n, e in enumerate(eps) if self.want and e.get("html") == self.want), None)
         self.want = None
+        if idx is None and eps and eps[0].get("html"):  # serie ya empezada: seguir donde ibas (el siguiente si ese ya lo viste)
+            sh = self.hist.get(urlparse(eps[0]["html"]).hostname, {}).get(eps[0].get("show") or "(sin nombre)")
+            idx = next((n for n, e in enumerate(eps) if sh and e.get("html") == sh["url"]), None)
+            if idx is not None and sh["eps"].get(eps[idx]["html"], {}).get("seen") and idx + 1 < len(eps):
+                idx += 1
         if idx is not None:
             return self.play(idx)
         r = config.load_resume()

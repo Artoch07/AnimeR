@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
@@ -289,6 +290,13 @@ def search(st, action, field, query):
     found = re.findall(r'"@type":"ListItem","position":\d+,"url":"([^"]+)","name":"([^"]+)"', html)
     res = Eps({"title": json.loads(f'"{n}"'), "qualities": None, "subs": [], "open": u.replace("\\/", "/")}
               for u, n in found if urlparse(u.replace("\\/", "/")).hostname == host)
+    if not res:  # sin JSON-LD (animeav1 y similares): enlaces /media/<serie> o /anime/<serie> con su título
+        links = {}
+        for h, t in re.findall(r'<a [^>]*href="(/(?:media|anime)/[\w-]+)"[^>]*>(.*?)</a>', html, re.S):
+            t = re.sub(r"^Ver\s+", "", re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", t))).strip())
+            if t and h not in links:
+                links[h] = t
+        res = Eps({"title": t, "qualities": None, "subs": [], "open": urljoin(action, h)} for h, t in links.items())
     if not res:
         raise ValueError(f"Sin resultados para «{query}»")
     res.search = (action, field)
@@ -315,8 +323,9 @@ def _embeds_blob(text):
     """Bloque embeds:{SUB:[{server:"X",url:"..."}],DUB:[...]} de la página -> [(etiqueta, url)] de los reproductores que yt-dlp resuelve."""
     LANG = {"SUB": "Subtitulado", "DUB": "Doblado"}
     m = re.search(r"embeds:\{(.*?)\},downloads:", text, re.S)
-    return [(f"{LANG.get(lang, lang)} · {srv}", u) for lang, blk in re.findall(r"(\w+):\[(.*?)\]", m.group(1) if m else "", re.S)
+    out = [(f"{LANG.get(lang, lang)} · {srv}", u) for lang, blk in re.findall(r"(\w+):\[(.*?)\]", m.group(1) if m else "", re.S)
             for srv, u in re.findall(r'server:"([^"]+)",url:"([^"]+)"', blk) if (urlparse(u).hostname or "").endswith(EMBED_HOSTS)]
+    return sorted(out, key=lambda q: "voe.sx" in q[1])  # yt-dlp resuelve MP4Upload con fiabilidad; Voe va después (estable: conserva el resto del orden)
 
 
 def _html_fill(ep, p, base):
@@ -476,9 +485,21 @@ def download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
 
 
 # ---------------- API pública ----------------
+def site_search(st, site, query):
+    """Busca en el buscador de la web (formulario GET de su portada)."""
+    check_url(site, st["allowlist"])
+    p = _parse(st, site)
+    if not p.search:
+        raise ValueError("Esa web no tiene buscador; pega una URL o escribe «ia:nombre» para Archive.org")
+    return search(st, *p.search, query)
+
+
 def load(st, text):
     """URL de colección/lista -> episodios; texto libre -> búsqueda en Archive.org."""
     text = text.strip()
+    if not text.startswith("http") and st.get("search_site") and not text.lower().startswith("ia:"):
+        return site_search(st, st["search_site"], text)  # como ani-cli: escribir un nombre busca en tu web habitual
+    text = text[3:].strip() if text.lower().startswith("ia:") else text
     if not text.startswith("http"):
         safe = re.sub(r'[\\"()]', " ", text)
         return ia_search(st, f'title:({safe}) AND mediatype:(movies)')
