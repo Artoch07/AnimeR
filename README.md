@@ -33,7 +33,7 @@ zeroweb_player/
 
 Descarga la última versión desde **Releases**: `AnimeR-windows.exe` o `AnimeR-macos.zip` (Apple Silicon; necesita [VLC](https://www.videolan.org/) y ffmpeg instalados; la primera vez, clic derecho → Abrir porque no está firmada con Apple).
 
-- Al arrancar, AnimeR consulta el repo y avisa si hay versión nueva (desactivable en Ajustes). El botón **⟳** de la barra la busca a mano; **⬆ x.y.z** significa que hay una pendiente.
+- Al arrancar, AnimeR consulta el repo y avisa si hay versión nueva (desactivable en Ajustes). El botón **🔄** de la barra la busca a mano; **⬆ x.y.z** significa que hay una pendiente.
 - Se descarga solo de las Releases de este repo, se **verifica el SHA-256** y se reemplaza el programa y se reinicia (en macOS, la `.app`). Desde código fuente hace `git pull`.
 - **Publicar una versión** (desarrollador): `release.bat 1.1.0` sube el número, etiqueta y empuja; GitHub Actions pasa los tests, compila Windows y macOS y crea la Release.
 

@@ -408,7 +408,7 @@ class Player(QMainWindow):
         bl.addWidget(self.url)
         bl.addWidget(self._btn("Cargar", self.load, "Cargar la dirección o buscar (Enter)", "primary"))
         bl.addWidget(self._btn("⚙", self.settings, "Ajustes"))
-        self.upd_btn = self._btn("⟳", self.update_click, "Buscar actualizaciones")
+        self.upd_btn = self._btn("🔄", self.update_click, "Buscar actualizaciones")
         bl.addWidget(self.upd_btn)
         self.side_btn = self._btn("Panel ▸", self.toggle_side, "Ocultar el panel lateral (lista, recientes, descargas)")
         bl.addWidget(self.side_btn)

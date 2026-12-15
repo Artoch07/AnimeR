@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-VERSION = "1.0.3"  # lo sube release.bat; es la única copia
+VERSION = "1.0.4"  # lo sube release.bat; es la única copia
 REPO = "Artoch07/AnimeR"
 ASSET = {"win32": "AnimeR-windows.exe", "darwin": "AnimeR-macos.zip"}.get(sys.platform)
 PREFIX = f"https://github.com/{REPO}/releases/download/"
@@ -90,8 +90,17 @@ def apply(staged):
             raise RuntimeError("No se encontró AnimeR.app")
         new = staged.parent / "new"
         subprocess.run(["ditto", "-x", "-k", str(staged), str(new)], check=True)
-        sh = 'while kill -0 "$1" 2>/dev/null; do sleep 0.3; done; rm -rf "$3" && mv "$2/AnimeR.app" "$3" && open "$3"'
-        subprocess.Popen(["sh", "-c", sh, "sh", str(os.getpid()), str(new), str(app)], env=env, start_new_session=True)
+        # No se borra la app vieja hasta tener la nueva en su sitio; si su carpeta no es escribible (p. ej. App Translocation al
+        # abrirla desde Descargas) se instala en ~/Applications. Siempre se reabre alguna y el motivo queda en update.log.
+        sh = ('exec >"$4" 2>&1; while kill -0 "$1" 2>/dev/null; do sleep 0.3; done\n'
+              'xattr -dr com.apple.quarantine "$2/AnimeR.app"\n'
+              'swap() { rm -rf "$1.old"; if [ -e "$1" ]; then mv "$1" "$1.old" || return 1; fi; '
+              'mv "$2/AnimeR.app" "$1" || { [ -e "$1.old" ] && mv "$1.old" "$1"; return 1; }; rm -rf "$1.old"; }\n'
+              'if swap "$3" "$2"; then open "$3"\n'
+              'else mkdir -p "$HOME/Applications" && swap "$HOME/Applications/AnimeR.app" "$2" && open "$HOME/Applications/AnimeR.app" || open "$3"; fi\n')
+        log = Path.home() / ".zeroweb_player" / "update.log"
+        log.parent.mkdir(exist_ok=True)
+        subprocess.Popen(["sh", "-c", sh, "sh", str(os.getpid()), str(new), str(app), str(log)], env=env, start_new_session=True)
 
 
 def cleanup():
