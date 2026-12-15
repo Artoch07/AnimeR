@@ -1,0 +1,32 @@
+# Compila AnimeR para Mac (desde Windows no se puede) y lo añade a la Release ya publicada.
+# La Release de Windows sale antes y no depende de esto. A mano (Run workflow) solo compila y deja el resultado en Artifacts.
+name: Mac
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest   # Apple Silicon: no vale para Mac con Intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt pyinstaller pillow
+      - run: python test_sources.py && python test_proxy.py && python test_update.py
+      - run: pyinstaller --noconfirm AnimeR.spec
+      - name: Empaquetar
+        run: |
+          codesign --force --deep -s - dist/AnimeR.app
+          ditto -c -k --keepParent dist/AnimeR.app AnimeR-macos.zip
+          shasum -a 256 AnimeR-macos.zip > AnimeR-macos.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnimeR-macos
+          path: AnimeR-macos.zip*
+      - if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" AnimeR-macos.zip AnimeR-macos.zip.sha256 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
