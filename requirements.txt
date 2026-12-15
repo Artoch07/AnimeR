@@ -1,0 +1,5 @@
+PyQt6==6.12.1
+python-vlc==3.0.21203
+yt-dlp==2026.12.12
+requests[socks]==2.34.2
+PySocks==1.7.1

@@ -1,0 +1,540 @@
+"""Extracción de metadatos (sin HTML/JS): API JSON de Archive.org y yt-dlp (solo metadatos).
+
+Un episodio es un dict: {title, qualities: [(etiqueta, url)] | None, subs: [(lang, url)], ia: id | None, page: url | None}
+`qualities=None` significa "aún sin resolver" (se resuelve al reproducir).
+"""
+import hashlib
+import json
+import ipaddress
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import quote, urljoin, urlparse
+
+import requests
+
+import config
+import library
+
+UA = "AnimeR/1.0"
+PROXY = None  # FilterProxy local (lo crea la app): si existe, TODO el tráfico de red pasa por él
+EMBED_HOSTS = ("mp4upload.com", "voe.sx")  # reproductores incrustados que yt-dlp sabe resolver
+VIDEO_FMT = {"MPEG4", "h.264", "h.264 IA", "512Kb MPEG4", "Ogg Video", "WebM", "Matroska"}
+SUB_FMT = {"SubRip", "WebVTT"}
+# extensión permitida -> (offset, firma) que debe tener el archivo descargado
+MAX_SECONDS = 4 * 3600   # tiempo máximo por descarga
+FFORMAT = {".mp4": "mov", ".m4v": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi", ".ogv": "ogg"}
+MAGIC = {".mp4": (4, b"ftyp"), ".m4v": (4, b"ftyp"), ".mov": (4, b"ftyp"), ".mkv": (0, b"\x1a\x45\xdf\xa3"),
+         ".webm": (0, b"\x1a\x45\xdf\xa3"), ".avi": (0, b"RIFF"), ".ogv": (0, b"OggS")}
+
+
+class Blocked(Exception):
+    pass
+
+
+class Limit(Blocked):
+    """Se superaría un límite de descarga ("file" o "total"); la app ofrece subirlo. Formato: tipo|GB necesarios|texto."""
+
+    def __init__(self, kind, need_bytes, text):
+        super().__init__(f"{kind}|{-(-need_bytes >> 30)}|{text}")
+
+
+_mark_web = library.mark_web
+
+
+def valid_domain(d):
+    """Dominio razonable para la allowlist: IP, o nombre con ≥2 etiquetas que no sea un sufijo público (com, co.uk…)."""
+    try:
+        ipaddress.ip_address(d)
+        return True
+    except ValueError:
+        pass
+    parts = d.split(".")
+    if len(parts) < 2 or not all(re.fullmatch(r"[a-z0-9-]{1,63}", x) for x in parts) or not parts[-1].isalpha():
+        return False
+    return not (len(parts) == 2 and len(parts[1]) == 2 and parts[0] in {"co", "com", "net", "org", "gov", "edu", "ac", "or", "ne"})
+
+
+def check_url(url, allow):
+    """Solo https y solo hosts de la allowlist (dominio exacto o subdominio)."""
+    allow = [d for d in allow if valid_domain(d)]
+    u = urlparse(url)
+    h = (u.hostname or "").lower()
+    if u.scheme != "https" or not any(h == d or h.endswith("." + d) for d in allow):
+        raise Blocked(f"URL bloqueada por la allowlist/HTTPS: {url[:80]}")
+
+
+def _is_lan(url):
+    try:
+        return ipaddress.ip_address(urlparse(url).hostname).is_private
+    except ValueError:
+        return False
+
+
+def _check_dns(url, proxy):
+    """Un nombre de dominio no puede resolver a una IP privada/local (DNS rebinding)."""
+    host = urlparse(url).hostname
+    if proxy or _is_lan(url):  # con proxy resuelve el proxy; las IP literales las autoriza la allowlist a propósito
+        return
+    # shortcut: se comprueba justo antes de conectar, pero requests vuelve a resolver; una carrera de rebinding sigue siendo posible
+    for info in socket.getaddrinfo(host, None):
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            raise Blocked(f"{host} resuelve a una IP privada/local ({ip})")
+
+
+def fetch(st, url, stream=False, params=None, referer=None, headers=None):
+    """GET que revalida la allowlist (y el DNS) en CADA redirección (requests no lo haría)."""
+    s = requests.Session()
+    s.trust_env = False  # ignora proxies/variables de entorno ajenos
+    for _ in range(6):
+        check_url(url, st["allowlist"])
+        _check_dns(url, st["proxy"] or PROXY)  # con el proxy local, la comprobación (y el fijado de IP) la hace él
+        if PROXY:
+            PROXY.allow_url(url)  # esta URL ya pasó la allowlist: su puerto (p. ej. :183) queda autorizado
+            s.proxies = {"https": PROXY.url}
+        else:
+            # shortcut: las IP privadas van directas (sin proxy); los hostnames locales no se detectan
+            s.proxies = {"http": st["proxy"], "https": st["proxy"]} if st["proxy"] and not _is_lan(url) else {}
+        r = s.get(url, params=params, stream=stream, timeout=20, allow_redirects=False, headers={"User-Agent": UA, **({"Referer": referer} if referer else {}), **(headers or {})})
+        if r.is_redirect:
+            url = requests.compat.urljoin(url, r.headers["Location"])
+            r.close()
+            params = None
+            continue
+        r.raise_for_status()
+        return r
+    raise Blocked("Demasiadas redirecciones")
+
+
+def natural_key(s):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
+
+
+# ---------------- Archive.org ----------------
+def ia_search(st, query, rows=100):
+    r = fetch(st, "https://archive.org/advancedsearch.php", params={
+        "q": query, "fl[]": ["identifier", "title"], "rows": rows, "output": "json"})
+    docs = r.json()["response"]["docs"]
+    eps = [{"title": d.get("title") or d["identifier"], "qualities": None, "subs": [], "ia": d["identifier"]} for d in docs]
+    return sorted(eps, key=lambda e: natural_key(e["title"]))
+
+
+def ia_files(st, ident):
+    """Agrupa los archivos de un item por nombre base: cada grupo = un episodio con varias calidades."""
+    m = fetch(st, f"https://archive.org/metadata/{quote(ident)}").json()
+    mediatype = m.get("metadata", {}).get("mediatype")
+    groups = {}
+    for f in m.get("files", []):
+        base = os.path.splitext(f["name"])[0]
+        g = groups.setdefault(base, {"q": [], "s": [], "t": f.get("title")})
+        url = f"https://archive.org/download/{quote(ident)}/{quote(f['name'])}"
+        if f.get("format") in VIDEO_FMT:
+            size = f"{int(f['size']) // 1048576} MB" if f.get("size", "").isdigit() else ""
+            g["q"].append((f"{f['format']} {size}".strip(), url))
+        elif f.get("format") in SUB_FMT:
+            g["s"].append((base, url))
+    eps = [{"title": g["t"] or b, "qualities": g["q"], "subs": g["s"], "ia": None}
+           for b, g in groups.items() if g["q"]]
+    return mediatype, sorted(eps, key=lambda e: natural_key(e["title"]))
+
+
+# ---------------- yt-dlp (solo metadatos) ----------------
+def _ydl(st, **extra):
+    from yt_dlp import YoutubeDL  # import perezoso: los tests no lo necesitan
+    return YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "cachedir": False,
+                      "proxy": PROXY.url if PROXY else st["proxy"] or None, **extra})
+
+
+def _yt_fill(st, ep, info):
+    q, seen = [], set()
+    for f in sorted(info.get("formats") or [], key=lambda f: -(f.get("height") or 0)):
+        h = f.get("height")
+        if f.get("vcodec") != "none" and f.get("acodec") != "none" and f.get("protocol") in ("https", "http") and h not in seen:
+            seen.add(h)
+            q.append((f"{h}p" if h else f.get("format_id", "?"), f["url"]))
+    if not q and info.get("url"):
+        q = [("auto", info["url"])]
+    ep["qualities"] = q
+    ep["subs"] = [(lang, next((x["url"] for x in v if x.get("ext") in ("vtt", "srt")), None))
+                  for lang, v in (info.get("subtitles") or {}).items()]
+    ep["subs"] = [s for s in ep["subs"] if s[1]]
+
+
+def yt_load(st, url):
+    with _ydl(st, extract_flat="in_playlist") as y:
+        info = y.extract_info(url, download=False)
+    if "entries" not in info:
+        ep = {"title": info.get("title") or url, "qualities": None, "subs": [], "page": url}
+        _yt_fill(st, ep, info)
+        return [ep]
+    return [{"title": e.get("title") or e.get("id"), "qualities": None, "subs": [], "page": e.get("url") or e.get("webpage_url")}
+            for e in info["entries"] if e]
+
+
+# ---------------- Páginas HTML propias (solo se leen las URLs de <video>/<source> y enlaces) ----------------
+class _Page(HTMLParser):
+    """Parser estándar: no ejecuta JS ni descarga recursos; solo anota src de vídeo, pestañas y enlaces."""
+
+    def __init__(self):
+        super().__init__()
+        self.videos, self.tabs, self.links, self.files, self.embeds = [], [], [], [], []
+        self.dls, self.eps = [], []  # filas de la tabla de descargas (servidor, idioma, href) y enlaces a episodios
+        self._cells, self._cell, self._rowhref = None, None, None
+        self.search, self.show, self._form = None, "", None
+        self.cover, self.series_url = "", ""  # portada (og:image) y ficha de la serie  # buscador GET (acción, campo) y nombre de la serie
+        self._tab, self._href, self._text = False, None, ""
+        self._depth = 0  # >0 mientras estamos dentro de <div class="marco-video">: fuera de ahí se ignoran los <video> (anuncios)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "div" and (self._depth or "marco-video" in (a.get("class") or "").split()):
+            self._depth += 1
+        if tag == "iframe" and (urlparse(a.get("src") or "").hostname or "").endswith(EMBED_HOSTS):  # iframes de anuncios (otros hosts) se ignoran
+            self.embeds.append(a["src"])
+        if tag == "meta" and a.get("property") == "og:image" and (a.get("content") or "").startswith("https://"):
+            self.cover = a["content"]
+        if tag == "form":
+            self._form = a.get("action") if (a.get("method") or "get").lower() == "get" else None
+        elif tag == "input" and self._form is not None and not self.search and a.get("name") and (a.get("type") or "text") in ("text", "search"):
+            self.search = (self._form, a["name"])
+        if tag == "tr":
+            self._cells, self._rowhref = [], None
+        elif tag == "td" and self._cells is not None:
+            self._cell = ""
+        if tag == "a" and self._cells is not None and a.get("href"):
+            self._rowhref = a["href"]
+        if tag == "a" and "af-ob-num" in (a.get("class") or "").split() and a.get("href"):
+            self.eps.append((a.get("title") or "", a["href"]))
+        if tag in ("video", "source") and a.get("src") and self._depth:
+            self.videos.append(a["src"])
+        elif tag == "a" and a.get("href") and not a["href"].startswith("#"):
+            self._href, self._text = a["href"], ""
+        elif tag == "button" and "tab" in (a.get("class") or "").split():
+            self._tab = True
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell += data
+        if self._tab and data.strip():
+            self.tabs.append(data.strip())
+            self._tab = False
+        if self._href is not None:
+            self._text += data
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._form = None
+        if tag == "td" and self._cell is not None:
+            self._cells.append(self._cell.strip())
+            self._cell = None
+        elif tag == "tr" and self._cells is not None:
+            if len(self._cells) >= 3 and self._rowhref:
+                self.dls.append((self._cells[0], self._cells[2], self._rowhref))
+            self._cells = None
+        if tag == "div" and self._depth:
+            self._depth -= 1
+        if tag == "a" and self._href is not None:
+            if os.path.splitext(urlparse(self._href).path)[1].lower() in MAGIC:  # enlace de descarga directa de vídeo
+                self.files.append((self._text.strip(), self._href))
+            else:
+                self.links.append((self._text.strip(), self._href))
+            self._href = None
+
+
+def _text(st, url, params=None, cap=2_000_000):
+    """Descarga como mucho `cap` bytes de una página (una respuesta enorme no puede agotar la memoria)."""
+    with fetch(st, url, stream=True, params=params) as r:
+        parts, n = [], 0
+        for chunk in r.iter_content(1 << 16):
+            parts.append(chunk)
+            n += len(chunk)
+            if n >= cap:
+                break
+    return b"".join(parts)[:cap].decode("utf-8", "replace")
+
+
+def _parse(st, url):
+    p, text = _Page(), _text(st, url)
+    p.feed(text)
+    m = re.search(r'"@type":"TVSeries"[^}]*?"name":"([^"]+)"', text) or re.search(r"<title>(.*?)</title>", text, re.S)
+    p.show = (json.loads(f'"{m.group(1)}"') if m and m.re.pattern.startswith('"@') else m.group(1).strip()) if m else ""
+    m = re.search(r'"@type":"TVSeries"[^}]*?"url":"([^"]+)"', text)
+    if m:
+        u = m.group(1).replace("\\/", "/")
+        p.series_url = u if urlparse(u).hostname == urlparse(url).hostname else ""
+    if p.search:
+        p.search = (urljoin(url, p.search[0] or url), p.search[1])
+    return p
+
+
+class Eps(list):
+    """Lista de episodios + el buscador (acción, campo) que tenga la página, si lo tiene."""
+    search = None
+
+
+def search(st, action, field, query):
+    """Usa el buscador GET de la página; lee solo el JSON-LD (ItemList) de los resultados."""
+    host = urlparse(action).hostname
+    html = _text(st, action, params={field: query})
+    found = re.findall(r'"@type":"ListItem","position":\d+,"url":"([^"]+)","name":"([^"]+)"', html)
+    res = Eps({"title": json.loads(f'"{n}"'), "qualities": None, "subs": [], "open": u.replace("\\/", "/")}
+              for u, n in found if urlparse(u.replace("\\/", "/")).hostname == host)
+    if not res:
+        raise ValueError(f"Sin resultados para «{query}»")
+    res.search = (action, field)
+    return res
+
+
+def _embed(href):
+    """Enlace de descarga de MP4Upload (/<id>) -> URL del embed que yt-dlp resuelve; otros servidores: None."""
+    u = urlparse(href)
+    if (u.hostname or "").endswith("mp4upload.com") and re.fullmatch(r"/\w+", u.path):
+        return f"https://www.mp4upload.com/embed-{u.path[1:]}.html"
+
+
+def _html_fill(ep, p, base):
+    srcs = [urljoin(base, v) for v in p.videos]
+    labels = p.tabs if len(p.tabs) == len(srcs) else [os.path.basename(urlparse(v).path) or "video" for v in srcs]
+    q = list(zip(labels, srcs))
+    host = urlparse(base).hostname  # las descargas solo del mismo host que la página (los anuncios apuntan fuera)
+    q += [(t or os.path.basename(urlparse(h).path), urljoin(base, h)) for t, h in p.files if urlparse(urljoin(base, h)).hostname == host]
+    LANG = {"SUB": "Subtitulado", "LAT": "Latino (doblado)"}
+    emb = list(dict.fromkeys((f"{LANG.get(lang, lang)} · {srv}", e) for srv, lang, h in p.dls if (e := _embed(h))))  # la página repite la tabla
+    ep["qualities"], ep["subs"], ep["dl"] = q + emb, [], not srcs and not emb  # sin <video> ni embed: hay que descargar
+
+
+def _html_eps(p, url):
+    host = urlparse(url).hostname
+    if urlparse(url).path.startswith("/anime/"):  # ficha de la serie: sus enlaces /watch/ son los episodios
+        seen = sorted({urljoin(url, h) for _, h in p.links if "/watch/" in h and urlparse(urljoin(url, h)).hostname == host}, key=natural_key)
+        if seen:
+            return [{"title": "Episodio " + u.rsplit("-", 1)[-1], "qualities": None, "subs": [], "html": u} for u in seen]
+    if p.eps:  # página de episodio con lista de "otros episodios": cada uno se resuelve al reproducir
+        return [{"title": t or h, "qualities": None, "subs": [], "html": urljoin(url, h)}
+                for t, h in p.eps if urlparse(urljoin(url, h)).hostname == host]
+    if p.embeds:  # página con reproductor incrustado: yt-dlp resuelve el embed al reproducir
+        return [{"title": url, "qualities": None, "subs": [], "page": p.embeds[0]}]
+    if p.videos or p.files or any(_embed(h) for _, _, h in p.dls):  # página de episodio
+        ep = {"title": url, "qualities": None, "subs": [], "html": url}
+        _html_fill(ep, p, url)
+        return [ep]
+    if p.search:  # portada/catálogo con buscador: se navega buscando, no con cientos de enlaces
+        return []
+    seen, eps = set(), []  # página de lista: cada enlace real es un episodio
+    for text, href in p.links:
+        full = urljoin(url, href)
+        if urlparse(full).hostname == urlparse(url).hostname and full not in seen:  # solo enlaces del mismo host
+            seen.add(full)
+            eps.append({"title": text or full, "qualities": None, "subs": [], "html": full})
+    return eps
+
+
+def html_load(st, url):
+    p = _parse(st, url)
+    eps = Eps(_html_eps(p, url))
+    eps.search = p.search
+    series = p.series_url or (url if urlparse(url).path.startswith("/anime/") else "")
+    for e in eps:
+        e.update(show=p.show, series_url=series, cover=p.cover)
+    return eps
+
+
+def probe_res(url):
+    """Resolución real (ffprobe sobre la URL local de la pasarela o un archivo): '1920×1080', o '' si no se puede."""
+    ff = shutil.which("ffprobe")
+    if not ff:
+        return ""
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        out = subprocess.run([ff, "-v", "error", "-protocol_whitelist", "file,http,tcp", "-select_streams", "v:0",
+                              "-show_entries", "stream=width,height", "-of", "csv=p=0", url],
+                             capture_output=True, text=True, timeout=30, creationflags=flags).stdout.strip()
+        w, h = out.split(",")[:2]
+        return f"{int(w)}×{int(h)}"
+    except (subprocess.TimeoutExpired, ValueError):
+        return ""
+
+
+def series_info(st, url):
+    """Portada (og:image) de una ficha, para guardarla en marcadores."""
+    return {"cover": _parse(st, url).cover}
+
+
+def fetch_image(st, url, cap=2_000_000):
+    """Bytes de una imagen (solo hosts de la allowlist, tope 2 MB) para la miniatura."""
+    with fetch(st, url, stream=True) as r:
+        data = r.raw.read(cap + 1, decode_content=True)
+    if len(data) > cap:
+        raise Blocked("Imagen demasiado grande")
+    return data
+
+
+def verify_media(path, ext):
+    """Comprobación fuerte: ffprobe fuerza el demuxer del formato esperado, sin protocolos de red, y exige un flujo de vídeo con duración."""
+    ff = shutil.which("ffprobe")
+    if not ff:
+        raise Blocked("Falta ffprobe (instala ffmpeg) para verificar el archivo descargado")
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        r = subprocess.run([ff, "-v", "error", "-protocol_whitelist", "file", "-f", FFORMAT[ext], "-print_format", "json",
+                            "-show_format", "-show_streams", "-i", str(path)], capture_output=True, text=True, timeout=60, creationflags=flags)
+        info = json.loads(r.stdout or "{}")
+    except (subprocess.TimeoutExpired, ValueError):
+        raise Blocked("ffprobe no pudo verificar el archivo")
+    streams = info.get("streams") or []
+    if r.returncode or not any(x.get("codec_type") == "video" for x in streams) or float((info.get("format") or {}).get("duration") or 0) <= 0:
+        raise Blocked("El archivo descargado no es un vídeo válido (ffprobe)")
+
+
+def _room(st, size):
+    used, cap = library.total(), st["max_total_gb"] << 30
+    if used + size > cap:
+        raise Limit("total", used + size, f"Con este archivo la carpeta de descargas pasaría de {used / 2**30:.1f} GB y superaría el límite total de {st['max_total_gb']} GB")
+    if size and shutil.disk_usage(config.DOWNLOADS).free < size + (1 << 30):
+        raise Blocked("Poco espacio en disco")
+    return used, cap
+
+
+def download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
+    """Descarga con extensión permitida, tope de tamaño/tiempo/espacio, firma y verificación con ffprobe.
+    Sin `dest` va a la cuarentena (nombre por hash); con `dest` (ruta sin extensión) a la biblioteca."""
+    config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    stem = Path(dest) if dest else config.DOWNLOADS / hashlib.sha1(url.encode()).hexdigest()[:16]
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    part = stem.with_name(stem.name + ".part")
+    try:
+        with fetch(st, url, stream=True, referer=referer) as r:
+            name = urlparse(r.url).path
+            m = re.search(r'filename="?([^";]+)', r.headers.get("Content-Disposition", ""))
+            ext = os.path.splitext(name)[1].lower() or (os.path.splitext(m.group(1))[1].lower() if m else "")
+            if ext not in MAGIC:
+                raise Blocked(f"Tipo de archivo no permitido: {ext or '(sin extensión)'}")
+            final = stem.with_name(stem.name + ext)
+            if final.exists():  # ya descargado: se revalida igualmente
+                verify_media(final, ext)
+                return str(final)
+            size = int(r.headers.get("Content-Length") or 0)
+            fcap = st["max_file_gb"] << 30
+            if size > fcap:
+                raise Limit("file", size, f"El archivo pesa {size / 2**30:.1f} GB y el límite por archivo es {st['max_file_gb']} GB")
+            used, cap = _room(st, size)
+            n, t0 = 0, time.monotonic()
+            with open(part, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    n += len(chunk)
+                    if n > fcap:
+                        raise Limit("file", n, f"El archivo supera el límite por archivo de {st['max_file_gb']} GB")
+                    if used + n > cap:
+                        raise Limit("total", used + n, f"Se ha alcanzado el límite total de {st['max_total_gb']} GB")
+                    if time.monotonic() - t0 > MAX_SECONDS:
+                        raise Blocked("Descarga demasiado lenta (>4 h)")
+                    if stop and stop():
+                        raise Blocked("Cancelado")
+                    if on_bytes:
+                        on_bytes(n, size)
+                    f.write(chunk)
+        off, sig = MAGIC[ext]
+        with open(part, "rb") as f:
+            if f.read(16)[off:off + len(sig)] != sig:
+                raise Blocked("El archivo descargado no es un vídeo válido")
+        verify_media(part, ext)
+        part.replace(final)
+        _mark_web(final, r.url, referer)
+        return str(final)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+# ---------------- API pública ----------------
+def load(st, text):
+    """URL de colección/lista -> episodios; texto libre -> búsqueda en Archive.org."""
+    text = text.strip()
+    if not text.startswith("http"):
+        safe = re.sub(r'[\\"()]', " ", text)
+        return ia_search(st, f'title:({safe}) AND mediatype:(movies)')
+    check_url(text, st["allowlist"])
+    u = urlparse(text)
+    if (u.hostname or "").endswith("archive.org"):
+        m = re.match(r"/(?:details|download)/([^/]+)", u.path)
+        if not m:
+            raise ValueError("URL de Archive.org no reconocida (usa /details/<id>)")
+        ident = m.group(1)
+        mediatype, eps = ia_files(st, ident)
+        return ia_search(st, f"collection:({ident}) AND mediatype:(movies)") if mediatype == "collection" else eps
+    if (u.hostname or "").endswith(("youtube.com", "youtu.be", *EMBED_HOSTS)):  # embeds de reproductores: yt-dlp los resuelve
+        return yt_load(st, text)
+    return html_load(st, text)
+
+
+def prepare(st, ep, qidx=0, pref=None):
+    """Resuelve el episodio (si hace falta) y devuelve la URL final validada del flujo."""
+    if ep["qualities"] is None:
+        if ep.get("html"):
+            _html_fill(ep, _parse(st, ep["html"]), ep["html"])
+        elif ep.get("ia"):
+            ep["qualities"], ep["subs"] = [], []
+            for e in ia_files(st, ep["ia"])[1][:1]:
+                ep["qualities"], ep["subs"] = e["qualities"], e["subs"]
+        else:
+            check_url(ep["page"], st["allowlist"])
+            with _ydl(st) as y:
+                _yt_fill(st, ep, y.extract_info(ep["page"], download=False))
+    if not ep["qualities"]:
+        raise ValueError("No se encontró un flujo de vídeo reproducible")
+    if pref and qidx == 0:  # la última opción (idioma · servidor) que eligió el usuario, si este episodio la tiene
+        qidx = next((i for i, (label, _) in enumerate(ep["qualities"]) if label == pref), 0)
+    ep["qsel"] = qidx = min(qidx, len(ep["qualities"]) - 1)
+    url = ep["qualities"][qidx][1]
+    check_url(url, st["allowlist"])
+    if (urlparse(url).hostname or "").endswith(EMBED_HOSTS):  # embed: yt-dlp lo resuelve al vídeo directo
+        embed = url
+        with _ydl(st) as y:
+            info = {}
+            _yt_fill(st, info, y.extract_info(embed, download=False))
+        if not info["qualities"]:
+            raise ValueError("No se pudo resolver el reproductor incrustado")
+        url = info["qualities"][0][1]
+        ep["referer"] = f"https://{urlparse(embed).hostname}/"  # el CDN suele exigirlo; VLC y la descarga lo envían
+        check_url(url, st["allowlist"])
+        redirects = True
+    elif ep.get("dl"):
+        return download(st, url)
+    else:
+        redirects = ep.get("html") or (urlparse(url).hostname or "").endswith("archive.org")
+    if redirects:  # resolver redirecciones revalidando allowlist y DNS: VLC solo recibe la URL final ya validada
+        with fetch(st, url, stream=True, referer=ep.get("referer")) as r:
+            url = r.url
+    return url
+
+
+def resolve(st, ep, qidx=0, pref=None):
+    """Archivo local verificado (mismo hash) si existe; si no, el flujo remoto."""
+    e = library.get(ep)
+    if e:
+        if library.verify(e):
+            return e["path"]
+        library.forget(library.key(ep))  # alterado: se descarta y se vuelve al flujo remoto
+        if ep.get("key"):
+            raise Blocked("El archivo local ha cambiado desde que se descargó")
+    return prepare(st, ep, qidx, pref)
+
+
+def save(st, ep, qidx=0, stop=None, on_bytes=None):
+    """Descarga el episodio a la biblioteca; devuelve (ruta, sha256)."""
+    out = prepare(st, ep, qidx)
+    dest = library.dest(ep)
+    if not out.startswith("https://"):  # enlace de descarga directa: ya está en cuarentena, solo se mueve
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        final = dest.with_name(dest.name + Path(out).suffix)
+        os.replace(out, final)
+        out = str(final)
+    else:
+        out = download(st, out, dest, ep.get("referer"), stop, on_bytes)
+    return out, library.sha256(out)

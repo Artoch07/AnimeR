@@ -1,0 +1,1353 @@
+"""AnimeR, reproductor nativo Zero-Web: PyQt6 + python-vlc. Ejecutar: python app.py"""
+import html
+import os
+import sys
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from urllib.parse import urlparse
+
+import vlc
+from PyQt6.QtCore import QByteArray, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QInputDialog,
+                             QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+                             QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QLayout, QStackedWidget, QStyle, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+import bookmarks as bm
+import config
+import library as lib
+import sources as S
+import update
+from proxy import FilterProxy, MediaGateway
+
+
+class Job(QThread):
+    """Ejecuta una función de red fuera del hilo de la GUI."""
+    done, fail = pyqtSignal(object), pyqtSignal(str)
+
+    def __init__(self, fn, *args):
+        super().__init__()
+        self.fn, self.args = fn, args
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(*self.args))
+        except Exception as e:  # se muestra en la barra de estado
+            self.fail.emit(f"{type(e).__name__}: {e}")
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, st, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ajustes")
+        self.proxy = QLineEdit(st["proxy"])
+        self.proxy.setToolTip("El filtro de conexiones interno siempre está activo (solo pasan los dominios permitidos).\nAquí puedes encadenarlo con un proxy externo; déjalo vacío si no usas ninguno.")
+        self.proxy.setPlaceholderText("proxy externo opcional: http://host:puerto o socks5://host:puerto")
+        self.allow = QPlainTextEdit("\n".join(st["allowlist"]))
+        self.eph = QCheckBox("Borrar historial al cerrar")
+        self.eph.setChecked(st["ephemeral"])
+        self.upd = QCheckBox("Buscar actualizaciones al arrancar")
+        self.upd.setChecked(st["check_updates"])
+        self.auto = QCheckBox("Reproducción automática del siguiente episodio")
+        self.auto.setChecked(st["autoplay"])
+        self.dl = QCheckBox("Descargar episodio por adelantado")
+        self.dl.setChecked(st["dl_enabled"])
+        self.ahead = QSpinBox()
+        self.ahead.setRange(1, 10)
+        self.ahead.setValue(st["dl_ahead"])
+        self.delep = QCheckBox("Borrar episodio al terminar de verlo")
+        self.delep.setChecked(st["del_episode"])
+        self.delse = QCheckBox("Borrar serie completa al terminar su último episodio")
+        self.delse.setChecked(st["del_series"])
+        self.cap = QSpinBox()
+        self.cap.setRange(1, 5000)
+        self.cap.setSuffix(" GB")
+        self.cap.setValue(st["max_total_gb"])
+        self.fcap = QSpinBox()
+        self.fcap.setRange(1, 200)
+        self.fcap.setSuffix(" GB")
+        self.fcap.setValue(st["max_file_gb"])
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f = QFormLayout(self)
+        f.addRow("Proxy externo\n(opcional)", self.proxy)
+        note = QLabel("🛡 El filtro de conexiones interno siempre está activo.")
+        note.setStyleSheet("color:#8a93a6")
+        f.addRow(note)
+        f.addRow("Dominios permitidos\n(uno por línea)", self.allow)
+        f.addRow(self.eph)
+        f.addRow(self.auto)
+        f.addRow(self.upd)
+        f.addRow(self.dl)
+        tip = "1 = solo el episodio actual.\nMás de 1 = el actual y los siguientes."
+        self.lbl_ahead = QLabel("Episodios de golpe  <span style='color:#7d8cff'>(?)</span>")
+        self.lbl_ahead.setToolTip(tip)
+        self.ahead.setToolTip(tip)
+        f.addRow(self.lbl_ahead, self.ahead)
+        f.addRow(self.delep)
+        f.addRow(self.delse)
+        self.lbl_cap, self.lbl_fcap = QLabel("Límite total de descargas"), QLabel("Límite por archivo")
+        f.addRow(self.lbl_cap, self.cap)
+        f.addRow(self.lbl_fcap, self.fcap)
+        self.dl.toggled.connect(self.sync_dl)
+        self.sync_dl()
+        f.addRow(bb)
+
+    def sync_dl(self):
+        """Las opciones de descarga se ven siempre, pero en gris mientras no se active la descarga por adelantado."""
+        on = self.dl.isChecked()
+        for w in (self.ahead, self.delep, self.delse, self.cap, self.fcap, self.lbl_ahead, self.lbl_cap, self.lbl_fcap):
+            w.setEnabled(on)
+
+    def doms(self):
+        return [d.strip().lower() for d in self.allow.toPlainText().splitlines() if d.strip()]
+
+    def accept(self):
+        bad = [d for d in self.doms() if not S.valid_domain(d)]
+        if bad:  # un sufijo como "com" o "ba" permitiría medio internet
+            QMessageBox.warning(self, "Dominio no válido", "Usa dominios completos (ej. archive.org), no sufijos públicos:\n" + "\n".join(bad))
+            return
+        super().accept()
+
+    def result_settings(self):
+        return {"proxy": self.proxy.text().strip(), "allowlist": self.doms(),
+                "ephemeral": self.eph.isChecked(), "autoplay": self.auto.isChecked(), "check_updates": self.upd.isChecked(), "dl_enabled": self.dl.isChecked(),
+                "dl_ahead": self.ahead.value(), "del_episode": self.dl.isChecked() and self.delep.isChecked(), "del_series": self.dl.isChecked() and self.delse.isChecked(),
+                "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value()}
+
+
+STYLE = """
+QWidget{background:#16181d;color:#e8e8ec;font-size:13px}
+QMainWindow,QDialog{background:#16181d}
+QLineEdit,QSpinBox,QPlainTextEdit{background:#1f232b;border:1px solid #2e3440;border-radius:9px;padding:7px 10px;selection-background-color:#4a63e7}
+QLineEdit:focus,QSpinBox:focus,QPlainTextEdit:focus{border-color:#5b7cff}
+QComboBox{background:#1f232b;border:1px solid #2e3440;border-radius:9px;padding:6px 10px}
+QComboBox:hover{border-color:#44506a}
+QComboBox::drop-down{border:0;width:24px}
+QComboBox::down-arrow{image:url(@DOWN@);width:10px;height:10px}
+QSpinBox{padding-right:30px;max-width:120px}
+QCheckBox::indicator,QTreeView::indicator,QListView::indicator{width:18px;height:18px;border:1px solid #44506a;border-radius:5px;background:#1f232b}
+QCheckBox::indicator:hover,QTreeView::indicator:hover,QListView::indicator:hover{border-color:#5b7cff}
+QCheckBox::indicator:checked,QTreeView::indicator:checked,QListView::indicator:checked{background:#4a63e7;border-color:#4a63e7;image:url(@CHECK@)}
+QCheckBox{spacing:8px}
+QCheckBox:disabled,QSpinBox:disabled,QLabel:disabled{color:#5b6070}
+QSpinBox:disabled{background:#1a1d24}
+QSpinBox::up-button{subcontrol-origin:border;subcontrol-position:top right;width:24px;border-left:1px solid #2e3440;border-top-right-radius:9px;background:#232833}
+QSpinBox::down-button{subcontrol-origin:border;subcontrol-position:bottom right;width:24px;border-left:1px solid #2e3440;border-bottom-right-radius:9px;background:#232833}
+QSpinBox::up-button:hover,QSpinBox::down-button:hover{background:#2d3442}
+QSpinBox::up-button:pressed,QSpinBox::down-button:pressed{background:#4a63e7}
+QSpinBox::up-arrow{image:url(@UP@);width:10px;height:10px}
+QSpinBox::down-arrow{image:url(@DOWN@);width:10px;height:10px}
+QComboBox QAbstractItemView{background:#1f232b;border:1px solid #2e3440;selection-background-color:#4a63e7;outline:0}
+QPushButton{background:#232833;border:1px solid #2e3440;border-radius:9px;padding:7px 14px}
+QPushButton:hover{background:#2d3442;border-color:#44506a}
+QPushButton:pressed{background:#3a4356}
+QPushButton#primary{background:#4a63e7;border-color:#4a63e7;color:white;font-weight:600}
+QPushButton#primary:hover{background:#5b74f5}
+QPushButton#play{background:#4a63e7;border-color:#4a63e7;color:white;border-radius:18px}
+QPushButton#play:hover{background:#5b74f5}
+QWidget#ctrl QPushButton{font-size:15px;padding:0}
+QLabel#head{padding:2px 4px;color:#f2f3f7}
+QListWidget,QTreeWidget{background:#1b1e25;border:1px solid #262b35;border-radius:12px;outline:0;padding:6px}
+QTreeWidget{indentation:16}
+QListWidget::item,QTreeWidget::item{padding:8px 8px;border-radius:8px;margin:1px 0}
+QListWidget::item:hover,QTreeWidget::item:hover{background:#222733}
+QListWidget::item:selected,QTreeWidget::item:selected{background:#262c3a;color:#ffffff;border-left:3px solid #4a63e7}
+QListWidget::item:selected:!active,QTreeWidget::item:selected:!active{background:#262c3a;color:#ffffff}
+QTreeView{show-decoration-selected:0}
+QTreeView::branch,QTreeView::branch:selected,QTreeView::branch:hover{background:#1b1e25}
+QTreeView::branch:has-children:!has-siblings:closed,QTreeView::branch:closed:has-children:has-siblings{image:url(@RIGHT@)}
+QTreeView::branch:open:has-children:!has-siblings,QTreeView::branch:open:has-children:has-siblings{image:url(@DOWN@)}
+QListWidget::item:disabled,QTreeWidget::item:disabled{color:#6c7384;background:transparent}
+QToolButton#nav{background:#1f232b;border:1px solid #2e3440;border-radius:11px;padding:9px 2px;font-size:12px;color:#aab0c0}
+QToolButton#nav:hover{background:#2a303c;color:#e8e8ec}
+QToolButton#nav:checked{background:#4a63e7;border-color:#4a63e7;color:white;font-weight:600}
+QSlider::groove:horizontal{height:5px;background:#2e3440;border-radius:2px}
+QSlider::sub-page:horizontal{background:#5b7cff;border-radius:2px}
+QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:#e8e8ec}
+QSlider#seek::groove:horizontal{height:8px;background:#2e3440;border-radius:4px}
+QSlider#seek::sub-page:horizontal{background:#5b7cff;border-radius:4px}
+QSlider#seek::handle:horizontal{width:18px;margin:-6px 0;border-radius:9px;background:#fff}
+QSplitter::handle{background:transparent;width:10px}
+QMenu{background:#1f232b;border:1px solid #2e3440;border-radius:10px;padding:6px}
+QMenu::item{padding:8px 24px;border-radius:7px}
+QMenu::item:selected{background:#4a63e7}
+QMenu::separator{height:1px;background:#2e3440;margin:5px 8px}
+QStatusBar{background:#111317;color:#9aa1b2}
+QStatusBar::item{border:0}
+QToolTip{background:#1f232b;color:#e8e8ec;border:1px solid #2e3440;padding:4px}
+QScrollBar:vertical{background:transparent;width:10px;margin:2px}
+QScrollBar::handle:vertical{background:#333a48;border-radius:5px;min-height:28px}
+QScrollBar::handle:vertical:hover{background:#44506a}
+QScrollBar::add-line,QScrollBar::sub-line{height:0}
+QLabel#head{color:#9aa1b2;padding:2px 4px}
+QLabel#now{font-size:15px;font-weight:600;padding:2px 2px}
+QMessageBox QLabel{color:#e8e8ec}
+"""
+
+
+def style():
+    """Tema con las flechas de los selectores numéricos y desplegables (imágenes de assets/)."""
+    assets = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets").replace("\\", "/")
+    return STYLE.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
+
+
+class VideoFrame(QFrame):
+    """Zona de vídeo: clic = pausa, doble clic = pantalla completa."""
+    clicked, doubled = pyqtSignal(), pyqtSignal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def mouseDoubleClickEvent(self, e):
+        self.doubled.emit()
+
+
+class FlowLayout(QLayout):
+    """Coloca los widgets en fila y los pasa a la línea siguiente cuando no caben: al estrechar la ventana nada desaparece."""
+
+    def __init__(self, hspace=8, vspace=8):
+        super().__init__()
+        self.items, self.hs, self.vs = [], hspace, vspace
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, i):
+        return self.items[i] if 0 <= i < len(self.items) else None
+
+    def takeAt(self, i):
+        return self.items.pop(i) if 0 <= i < len(self.items) else None
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._place(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, r):
+        super().setGeometry(r)
+        self._place(r, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        s = QSize()
+        for i in self.items:
+            s = s.expandedTo(i.minimumSize())
+        return s
+
+    def _place(self, r, test):
+        x, y, lh = r.x(), r.y(), 0
+        for i in self.items:
+            sz = i.sizeHint()
+            if x + sz.width() > r.right() + 1 and lh:
+                x, y, lh = r.x(), y + lh + self.vs, 0
+            if not test:
+                i.setGeometry(QRect(QPoint(x, y), sz))
+            x += sz.width() + self.hs
+            lh = max(lh, sz.height())
+        return y + lh - r.y()
+
+
+class SeekSlider(QSlider):
+    """Barra de tiempo grande: clic y arrastre saltan a esa posición, y al pasar el ratón muestra el tiempo."""
+
+    def __init__(self, length_ms):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.length_ms = length_ms
+        self.setRange(0, 1000)
+        self.setMouseTracking(True)
+        self.setMinimumHeight(30)
+        self.setObjectName("seek")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def _at(self, x):
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(x), max(self.width(), 1))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.setValue(self._at(e.position().x()))
+            self.setSliderDown(True)
+
+    def mouseMoveEvent(self, e):
+        v = self._at(e.position().x())
+        if self.isSliderDown():
+            self.setValue(v)
+        s = max(self.length_ms(), 0) * v // 1000 // 1000
+        QToolTip.showText(e.globalPosition().toPoint(), f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}", self)
+
+    def mouseReleaseEvent(self, e):
+        if self.isSliderDown():
+            self.setSliderDown(False)  # emite sliderReleased -> salta a la posición
+
+
+class Tabs(QWidget):
+    """Pestañas visuales: botones grandes (icono + texto) repartidos a todo el ancho, así que siempre caben."""
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+        self.bar, self.stack, self.group = QHBoxLayout(), QStackedWidget(), QButtonGroup(self)
+        self.bar.setSpacing(6)
+        v.addLayout(self.bar)
+        v.addWidget(self.stack, 1)
+
+    def addTab(self, w, text, tip=""):
+        b = QToolButton()
+        b.setObjectName("nav")
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setCheckable(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        idx = self.stack.addWidget(w)
+        self.group.addButton(b, idx)
+        self.bar.addWidget(b, 1)
+        b.clicked.connect(lambda _=False, w=w: self.stack.setCurrentWidget(w))
+        b.setChecked(idx == 0)
+
+    def setCurrentWidget(self, w):
+        self.stack.setCurrentWidget(w)
+        self.group.button(self.stack.indexOf(w)).setChecked(True)
+
+
+class DownloadDialog(QDialog):
+    """Elegir cuántos episodios (los N siguientes desde el actual) o cuáles marcar a mano."""
+
+    def __init__(self, eps, start, st, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Descargar episodios")
+        self.eps, self.st = eps[start:], st
+        self.count = QSpinBox()
+        self.count.setRange(1, len(self.eps))
+        self.count.setValue(min(10, len(self.eps)))
+        self.list = QListWidget()
+        for k, e in enumerate(self.eps):
+            it = QListWidgetItem(f"{start + k + 1}. {e['title']}" + ("  (descargado)" if lib.get(e) else "") + ("  ← actual" if k == 0 else ""))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            self.list.addItem(it)
+        self.info = QLabel()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f = QFormLayout(self)
+        f.addRow("Cuántos, desde el actual", self.count)
+        f.addRow(QLabel("…o marca a mano los que quieras:"))
+        f.addRow(self.list)
+        f.addRow(self.info)
+        f.addRow(bb)
+        self.count.valueChanged.connect(self.pick)
+        self.list.itemChanged.connect(self.estimate)
+        self.pick(self.count.value())
+
+    def pick(self, n):
+        self.list.blockSignals(True)
+        for k in range(self.list.count()):
+            self.list.item(k).setCheckState(Qt.CheckState.Checked if k < n else Qt.CheckState.Unchecked)
+        self.list.blockSignals(False)
+        self.estimate()
+
+    def chosen(self):
+        return [e for k, e in enumerate(self.eps) if self.list.item(k).checkState() == Qt.CheckState.Checked]
+
+    def estimate(self):
+        new = [e for e in self.chosen() if not lib.get(e)]
+        ent = lib.entries().values()
+        used, cap = lib.total(), self.st["max_total_gb"] << 30
+        txt = f"{len(new)} por descargar · usado {used / 2**30:.1f} de {self.st['max_total_gb']} GB"
+        warn = False
+        if ent and new:
+            est = sum(e["size"] for e in ent) / len(ent) * len(new)
+            txt += f"\nEstimado ≈ {est / 2**30:.1f} GB (según el tamaño medio de lo ya descargado)"
+            warn = used + est > cap
+        if warn:
+            txt += f"\n⚠ Superarías el límite total: al llegar al tope las descargas se detienen (puedes subirlo en Ajustes)"
+        self.info.setText(txt)
+        self.info.setStyleSheet("color:#c0392b" if warn else "")
+
+
+class Player(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"AnimeR {update.VERSION}")
+        self.setWindowIcon(QIcon(os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(__file__)), "assets", "icon.png")))
+        self.resize(1100, 650)
+        self.st = config.load_settings()
+        self.eps, self.i, self.source = [], -1, ""
+        self.token = 0          # descarta respuestas de red obsoletas
+        self.pending_seek = 0   # ms a saltar cuando el vídeo arranque
+        self.subs_ready = False
+        self.jobs = set()
+        self.hist, self.search, self.want, self.cur_seen = config.load_history(), None, None, True
+        self.cur, self.dlq, self.dl_busy, self.dl_stop, self.dl_info, self.trash = None, [], False, False, None, set()
+        self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
+        self.go = False  # True = arrancar solo (siguiente episodio / cambio de calidad); si no, espera al botón ⏯
+        self.inst = None
+        self.player = None
+        self.proxy = S.PROXY = FilterProxy(lambda: self.st["allowlist"], lambda: self.st["proxy"])  # tráfico de requests/yt-dlp
+        self.gw = MediaGateway(lambda: self.st)  # VLC solo habla con esta pasarela local, nunca con internet
+
+        # --- UI ---
+        self.url = QLineEdit()
+        self.url.setPlaceholderText("Pega la URL de una web (si tiene buscador aparece a la derecha) o escribe un nombre para buscar en Archive.org")
+        self.url.returnPressed.connect(self.load)
+        self.bar = QWidget()
+        bl = QHBoxLayout(self.bar)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.addWidget(self.url)
+        bl.addWidget(self._btn("Cargar", self.load, "Cargar la dirección o buscar (Enter)", "primary"))
+        bl.addWidget(self._btn("⚙", self.settings, "Ajustes"))
+        self.upd_btn = self._btn("⟳", self.update_click, "Buscar actualizaciones")
+        bl.addWidget(self.upd_btn)
+        self.side_btn = self._btn("Panel ▸", self.toggle_side, "Ocultar el panel lateral (lista, recientes, descargas)")
+        bl.addWidget(self.side_btn)
+
+        self.video = VideoFrame()
+        self.vclick = QTimer(self, singleShot=True, interval=220, timeout=lambda: self.toggle())
+        self.video.clicked.connect(self.vclick.start)
+        self.video.doubled.connect(lambda: (self.vclick.stop(), self.fullscreen()))
+        self.video.setStyleSheet("background:#000;border-radius:10px")
+        self.video.setMinimumSize(320, 180)
+        self.now = QLabel("Pega una dirección arriba para empezar")
+        self.now.setObjectName("now")
+        self.now.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.list = QListWidget()
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.itemActivated.connect(lambda it: self.play(self.list.row(it)))
+        self.list.itemClicked.connect(lambda it: self.play(self.list.row(it)))
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.list_menu)
+        self.dltree = QTreeWidget()
+        self.dltree.setHeaderHidden(True)
+        self.dltree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+        self.dltree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.dltree.customContextMenuRequested.connect(self.dl_menu)
+        self.dltree.itemDoubleClicked.connect(self.dl_open)
+        QShortcut(QKeySequence("Delete"), self.dltree, activated=self.dl_delete, context=Qt.ShortcutContext.WidgetShortcut)
+        self.bmtree = QTreeWidget()
+        self.bmtree.setHeaderHidden(True)
+        self.bmtree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.bmtree.customContextMenuRequested.connect(self.bm_menu)
+        self.bmtree.itemDoubleClicked.connect(self.bm_open)
+        QShortcut(QKeySequence("Delete"), self.bmtree, activated=self.bm_remove, context=Qt.ShortcutContext.WidgetShortcut)
+        self.sbox = QLineEdit()
+        self.sbox.setPlaceholderText("Buscar en esta web…")
+        self.sbox.setVisible(False)
+        self.sbox.returnPressed.connect(self.do_search)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.tree_menu)
+        self.tree.itemDoubleClicked.connect(self.tree_open)
+        self.tree.itemChanged.connect(self.tree_changed)
+        QShortcut(QKeySequence("Delete"), self.tree, activated=self.tree_delete, context=Qt.ShortcutContext.WidgetShortcut)
+        self.dlhead = QLabel()
+        self.dlhead.setObjectName("head")
+        self.dlhead.setWordWrap(True)
+        self.dlhead.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        dlbar = QWidget()
+        db = QHBoxLayout(dlbar)
+        db.setContentsMargins(0, 0, 0, 0)
+        db.addWidget(self._btn("📂 Abrir carpeta", self.dl_open_folder))
+        db.addWidget(self._btn("📦 Mover fuera…", self.dl_move))
+        dlpanel = QWidget()
+        dv = QVBoxLayout(dlpanel)
+        dv.setContentsMargins(0, 0, 0, 0)
+        dv.addWidget(self.dlhead)
+        dv.addWidget(dlbar)
+        dv.addWidget(self.dltree, 1)
+        self.tabs = Tabs()
+        self.eppanel = QWidget()
+        el = QVBoxLayout(self.eppanel)
+        el.setContentsMargins(0, 0, 0, 0)
+        el.setSpacing(6)
+        self.ephead = QLabel()
+        self.ephead.setObjectName("head")
+        self.ephead.setWordWrap(True)
+        el.addWidget(self.ephead)
+        el.addWidget(self.list, 1)
+        self.tabs.addTab(self.eppanel, "📺\nEpisodios")
+        self.tabs.addTab(self.tree, "🕘\nRecientes")
+        self.tabs.addTab(dlpanel, "⬇\nDescargas")
+        self.tabs.addTab(self.bmtree, "⭐\nMarcadores")
+        self.side = QWidget()
+        sl = QVBoxLayout(self.side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.addWidget(self.sbox)
+        sl.addWidget(self.tabs, 1)
+
+        self.slider = SeekSlider(lambda: self.player.get_length())
+        self.slider.sliderReleased.connect(lambda: self.player.set_position(self.slider.value() / 1000))
+        self.t_cur, self.t_len = QLabel("0:00"), QLabel("0:00")
+        for lb in (self.t_cur, self.t_len):
+            lb.setMinimumWidth(52)
+            lb.setStyleSheet("color:#9aa1b2")
+        self.t_len.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.speed = QComboBox()
+        self.speed.setToolTip("Velocidad")
+        self.speed.addItems(["0.75×", "1×", "1.25×", "1.5×", "2×"])
+        self.speed.setCurrentIndex(1)
+        self.speed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.speed.activated.connect(lambda i: self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[i]))
+        self.vol = QSlider(Qt.Orientation.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setValue(self.st["volume"])
+        self.vol.setMinimumWidth(60)
+        self.vol.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.vol.valueChanged.connect(lambda v: self.player.audio_set_volume(v))
+        self.quality = QComboBox()
+        self.quality.setToolTip("Calidad")
+        self.quality.activated.connect(self.pick_quality)
+        self.subs = QComboBox()
+        self.subs.setToolTip("Subtítulos aparte (si el episodio los trae; los grabados en el vídeo no aparecen aquí)")
+        self.subs.activated.connect(lambda: self.player.video_set_spu(self.subs.currentData()))
+        for c in (self.quality, self.subs):
+            c.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.ctrl = QWidget()
+        cv = QVBoxLayout(self.ctrl)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(8)
+        seek = QHBoxLayout()
+        seek.setSpacing(10)
+        seek.addWidget(self.t_cur)
+        seek.addWidget(self.slider, 1)
+        seek.addWidget(self.t_len)
+        cv.addLayout(seek)
+        flow = FlowLayout()
+        cv.addLayout(flow)
+
+        def group(*ws):
+            g = QWidget()
+            gl = QHBoxLayout(g)
+            gl.setContentsMargins(0, 0, 0, 0)
+            for w in ws:
+                gl.addWidget(w)
+            flow.addWidget(g)
+
+        def tb(text, fn, tip, name="", w=40):
+            b = self._btn(text, fn, tip, name)
+            b.setFixedSize(w, 36)
+            return b
+        group(tb("⏮", lambda: self.step(-1), "Episodio anterior (P)"), tb("⏪", lambda: self.seek(-10000), "Retroceder 10 s (←)"),
+              tb("⏯", self.toggle, "Reproducir / pausa (Espacio)", "play", 56), tb("⏩", lambda: self.seek(10000), "Adelantar 10 s (→)"),
+              tb("⏭", lambda: self.step(1), "Episodio siguiente (N)"))
+        vl = QLabel("🔊")
+        vl.setToolTip("Volumen")
+        self.vol.setFixedWidth(90)
+        group(vl, self.vol)
+        for cb, w in ((self.speed, 66), (self.quality, 100), (self.subs, 90)):
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(6)
+            cb.setFixedWidth(w)
+            flow.addWidget(cb)
+        self.quality.view().setMinimumWidth(340)
+        group(tb("⬇", self.dl_dialog, "Descargar episodios…"), tb("⛶", self.fullscreen, "Pantalla completa (F)"))
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(10)
+        ll.addWidget(self.video, 1)
+        ll.addWidget(self.now)
+        ll.addWidget(self.ctrl)
+        self.split = split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(self.side)
+        split.setSizes([760, 400])
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)  # el panel lateral conserva su ancho; el vídeo se queda con lo que sobra
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(14)
+        self.side.setMinimumWidth(300)
+        left.setMinimumWidth(360)
+        self.setMinimumSize(720, 480)
+        self.ctrl.setObjectName("ctrl")
+        root = QWidget()
+        rl = QVBoxLayout(root)
+        rl.setContentsMargins(14, 12, 14, 6)
+        rl.setSpacing(10)
+        rl.addWidget(self.bar)
+        rl.addWidget(split, 1)
+        self.setCentralWidget(root)
+        self.status = self.statusBar()
+        self.dl_label = QLabel()
+        self.sec_label = QLabel()
+        self.status.addPermanentWidget(self.dl_label)
+        self.status.addPermanentWidget(self.sec_label)
+
+        # --- Atajos ---
+        for key, fn in (("Space", self.toggle), ("Right", lambda: self.seek(10000)), ("Left", lambda: self.seek(-10000)),
+                        ("N", lambda: self.step(1)), ("P", lambda: self.step(-1)), ("F", self.fullscreen),
+                        ("Esc", lambda: self.isFullScreen() and self.fullscreen()),
+                        ("Up", lambda: self.vol.setValue(self.vol.value() + 5)), ("Down", lambda: self.vol.setValue(self.vol.value() - 5)),
+                        ("M", lambda: self.player.audio_toggle_mute()), ("I", lambda: self.seek(85000))):
+            QShortcut(QKeySequence(key), self, activated=fn)
+
+        self.timer = QTimer(self, interval=500, timeout=self.tick)
+        self.ticks = 0
+        self.init_vlc()
+        self.fill_tree()
+        self.fill_dl()
+        self.fill_bm()
+        if self.st["geometry"]:
+            self.restoreGeometry(QByteArray.fromBase64(self.st["geometry"].encode()))
+        self.url.setText(config.load_resume().get("source", ""))  # lo último que viste, listo para Cargar
+        self.timer.start()
+        self.new = None  # info de la actualización detectada
+        update.cleanup()
+        if self.st["check_updates"]:
+            QTimer.singleShot(3000, lambda: self.check_update(False))
+
+    def toggle_side(self):
+        show = not self.side.isVisible()
+        self.side.setVisible(show)
+        self.side_btn.setText("Panel ▸" if show else "◂ Panel")
+        self.side_btn.setToolTip("Ocultar el panel lateral" if show else "Mostrar el panel lateral (lista, recientes, descargas)")
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, "_sized", False):  # reparto inicial: el panel lateral con ancho fijo, el vídeo con el resto
+            self._sized = True
+            self.split.setSizes([max(self.width() - 440, 400), 420])
+
+    def _btn(self, text, fn, tip="", name=""):
+        b = QPushButton(text)
+        b.setToolTip(tip)
+        if name:
+            b.setObjectName(name)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.clicked.connect(lambda: fn())
+        return b
+
+    # --- VLC ---
+    def init_vlc(self):
+        # Búfer solo en RAM (VLC no escribe caché de red a disco); sin red de metadatos ni biblioteca.
+        args = ["--no-video-title-show", "--no-snapshot-preview", "--no-metadata-network-access",
+                "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
+        self.inst = vlc.Instance(*args)
+        ver = re.match(r"(\d+)\.(\d+)\.(\d+)", vlc.libvlc_get_version().decode())
+        if ver and tuple(map(int, ver.groups())) < (3, 0, 21):  # versiones anteriores tienen fallos de decodificadores conocidos
+            self.status.showMessage(f"VLC {ver.group()} es antiguo y tiene fallos de seguridad conocidos: actualízalo", 20000)
+        self.player = self.inst.media_player_new()
+        self.player.audio_set_volume(self.vol.value())
+        self.player.video_set_mouse_input(False)  # los clics llegan a la ventana (pausa / pantalla completa), no a VLC
+        self.player.video_set_key_input(False)
+        wid = int(self.video.winId())
+        {"win32": self.player.set_hwnd, "darwin": self.player.set_nsobject}.get(sys.platform, self.player.set_xwindow)(wid)
+
+    # --- Carga / reproducción ---
+    def run(self, fn, ok, *args, bad=None):
+        j = Job(fn, *args)
+        self.jobs.add(j)
+        j.done.connect(ok)
+        j.fail.connect(bad or (lambda m: self.status.showMessage(m, 10000)))
+        j.finished.connect(lambda: self.jobs.discard(j))
+        j.start()
+
+    def load(self):
+        text = self.url.text().strip()
+        if text:
+            self.source = text
+            self.status.showMessage("Cargando metadatos…")
+            self.run(S.load, self.loaded, self.st, text)
+
+    def loaded(self, eps):
+        self.eps = eps
+        self.search = getattr(eps, "search", None)
+        self.sbox.setVisible(bool(self.search))
+        self.fill_list()
+        self.tabs.setCurrentWidget(self.eppanel)
+        self.status.showMessage(f"{len(eps)} resultados" if eps and eps[0].get("open") else f"{len(eps)} episodios" if eps else "Usa el buscador de la derecha")
+        if eps and eps[0].get("open"):  # resultados de búsqueda: el usuario elige la serie
+            return
+        idx = next((n for n, e in enumerate(eps) if self.want and e.get("html") == self.want), None)
+        self.want = None
+        if idx is not None:
+            return self.play(idx)
+        r = config.load_resume()
+        if r.get("source") == self.source and 0 <= r.get("index", -1) < len(eps):
+            self.play(r["index"], seek=r["ms"])
+        elif eps:
+            self.play(0)
+
+    def play(self, i, qidx=0, seek=0):
+        if not 0 <= i < len(self.eps):
+            return
+        if self.eps[i].get("open"):  # resultado de búsqueda -> cargar los episodios de esa serie
+            self.url.setText(self.eps[i]["open"])
+            return self.load()
+        prev, new = self.cur, self.eps[i]
+        if prev is not None and prev is not new and self.cur_seen and self.st["del_episode"]:
+            self.drop(prev)
+        self.i, self.token, self.cur = i, self.token + 1, new
+        self.cur_seen = False
+        self.record(new)
+        if self.st["dl_enabled"]:  # ventana de descarga: actual + siguientes (máx. 10), nunca la serie entera
+            for e in self.eps[i:i + self.st["dl_ahead"]]:
+                self.enqueue(e)
+        self.list.setCurrentRow(i)
+        self.status.showMessage("Preparando el vídeo… (puede tardar)")
+        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 else None)
+
+    def start(self, token, i, qidx, seek, url):
+        if token != self.token:
+            return
+        ep = self.eps[i]
+        qidx = ep.get("qsel", qidx) if ep["qualities"] else 0  # la opción que realmente resolvió prepare (preferencia o elegida)
+        qs = ep["qualities"] or [("Local", url)]
+        self.quality.clear()
+        self.quality.addItems([f"{q} · {ep.get('res', {})[n]}" if n in ep.get("res", {}) else q for n, (q, _) in enumerate(qs)])
+        self.quality.setCurrentIndex(min(qidx, len(qs) - 1))
+        self.qbase = [q for q, _ in qs]
+        media = self.inst.media_new(self.gw.register(url, ep.get("referer"))) if url.startswith("https://") else self.inst.media_new_path(url)
+        for _, sub in ep["subs"]:
+            try:
+                S.check_url(sub, self.st["allowlist"])
+                media.slaves_add(vlc.MediaSlaveType.subtitle, 4, self.gw.register(sub))
+            except S.Blocked:
+                pass
+        self.player.set_media(media)
+        self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[self.speed.currentIndex()])
+        self.run(S.probe_res, lambda res, t=token, n=min(qidx, len(qs) - 1): self.show_res(t, n, res), media.get_mrl() if url.startswith("https://") else url)
+        go, self.go = self.go, False
+        self.hold = not go  # se abre el vídeo ya (barra, calidad y subtítulos usables) y se deja en pausa en el primer fotograma
+        self.player.audio_set_mute(self.hold)
+        self.player.play()
+        self.pending_seek, self.subs_ready = seek, False
+        self.subs.clear()
+        self.subs.addItem("Sin subtítulos aparte")
+        self.subs.setEnabled(False)
+        self.setWindowTitle(f"AnimeR — {ep['title']}")
+        self.update_now()
+        self.status.showMessage("Reproduciendo" if go else "Cargado, listo para reproducir", 4000)
+
+    def pick_quality(self, q):
+        """Cambia de idioma/servidor y lo recuerda para los siguientes episodios."""
+        if q < len(self.qbase) and self.qbase[q] != "Local":
+            self.st["pref_q"] = self.qbase[q]
+            config.save_settings(self.st)
+        self.go = True
+        self.play(self.i, q, self.player.get_time())
+
+    def update_now(self):
+        ep = self.cur or {}
+        self.now.setText("  ·  ".join(x for x in (ep.get("show"), ep.get("title"), self.quality.currentText()) if x))
+
+    def show_res(self, token, n, res):
+        """Muestra la resolución real en el selector de calidad (la web solo da 'Subtitulado/Latino · servidor')."""
+        if token == self.token and res and n < len(self.qbase):
+            self.eps[self.i].setdefault("res", {})[n] = res
+            self.quality.setItemText(n, f"{self.qbase[n]} · {res}")
+            self.update_now()
+
+    # --- Búsqueda y registro (sitio > serie > episodio) ---
+    def do_search(self):
+        if self.search and self.sbox.text().strip():
+            self.status.showMessage("Buscando…")
+            self.run(S.search, self.loaded, self.st, *self.search, self.sbox.text().strip())
+
+    def _entry(self, ep):
+        if not ep.get("html"):
+            return None
+        host, show = urlparse(ep["html"]).hostname, ep.get("show") or "(sin nombre)"
+        return self.hist.get(host, {}).get(show, {}).get("eps", {}).get(ep["html"])
+
+    def record(self, ep):
+        if not ep.get("html") or self.st["ephemeral"]:
+            return
+        host, show = urlparse(ep["html"]).hostname, ep.get("show") or "(sin nombre)"
+        sh = self.hist.setdefault(host, {}).pop(show, None) or {"eps": {}}
+        self.hist[host][show] = sh  # al final = más reciente
+        sh["url"] = ep["html"]
+        if ep.get("series_url"):
+            sh["series"], sh["cover"] = ep["series_url"], ep.get("cover", "")
+        sh["eps"].setdefault(ep["html"], {"title": ep["title"], "seen": False})
+        self.save_hist()
+
+    def set_seen(self, ep, v):
+        self.record(ep)
+        if self._entry(ep):
+            self._entry(ep)["seen"] = v
+            self.save_hist()
+
+    def save_hist(self):
+        config.save_history(self.hist)
+        self.fill_list()
+        self.fill_tree()
+
+    def fill_list(self):
+        row = self.i if self.eps else -1
+        self.list.clear()
+        seen = 0
+        for n, e in enumerate(self.eps):
+            done, dl = (self._entry(e) or {}).get("seen"), lib.get(e)
+            seen += bool(done)
+            it = QListWidgetItem(f"{n + 1:02}    {e['title']}" + ("      ⬇" if dl else "") + ("      ✓ visto" if done else ""))
+            if done:
+                it.setForeground(QColor("#7d8494"))
+            self.list.addItem(it)
+        show = (self.eps[0].get("show") if self.eps else "") or ""
+        self.ephead.setText(f"<b style='font-size:15px'>{html.escape(show)}</b><br><span style='color:#8a93a6'>{len(self.eps)} episodios · {seen} vistos · clic para reproducir</span>" if self.eps else "")
+        self.ephead.setVisible(bool(self.eps))
+        if not self.eps:
+            self.placeholder(self.list, "Aquí aparecerán los episodios.\nPega una dirección o usa el buscador.")
+        self.list.setCurrentRow(row)
+
+    @staticmethod
+    def placeholder(w, text):
+        it = QTreeWidgetItem(w, [text]) if isinstance(w, QTreeWidget) else QListWidgetItem(text, w)
+        it.setFlags(Qt.ItemFlag.NoItemFlags)
+
+    def fill_tree(self):
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for host, shows in reversed(self.hist.items()):
+            hi = QTreeWidgetItem(self.tree, [f"🌐  {host}"])
+            hi.setData(0, Qt.ItemDataRole.UserRole, (host,))
+            for show, sh in reversed(shows.items()):
+                nseen = sum(1 for e in sh["eps"].values() if e["seen"])
+                si = QTreeWidgetItem(hi, [f"{show}      {nseen}/{len(sh['eps'])} vistos"])
+                si.setForeground(0, QColor("#e8e8ec") if nseen < len(sh["eps"]) else QColor("#7d8494"))
+                si.setData(0, Qt.ItemDataRole.UserRole, (host, show))
+                for url, e in sorted(sh["eps"].items(), key=lambda kv: S.natural_key(kv[0])):
+                    ei = QTreeWidgetItem(si, [e["title"]])
+                    if e["seen"]:
+                        ei.setForeground(0, QColor("#7d8494"))
+                    ei.setFlags(ei.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    ei.setCheckState(0, Qt.CheckState.Checked if e["seen"] else Qt.CheckState.Unchecked)
+                    ei.setData(0, Qt.ItemDataRole.UserRole, (host, show, url))
+                si.setExpanded(bool(self.eps) and (self.eps[0].get("show") or "") == show)  # abre la serie que estás viendo
+            hi.setExpanded(True)
+        if not self.hist:
+            self.placeholder(self.tree, "Aquí verás lo último que has visto,\nordenado por web y serie.")
+        self.tree.blockSignals(False)
+
+    def tree_changed(self, it):
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if len(d) == 3:
+            self.hist[d[0]][d[1]]["eps"][d[2]]["seen"] = it.checkState(0) == Qt.CheckState.Checked
+            self.save_hist()
+
+    def tree_open(self, it):
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        self.want = d[2] if len(d) == 3 else None
+        self.url.setText(d[2] if len(d) == 3 else self.hist[d[0]][d[1]]["url"] if len(d) == 2 else f"https://{d[0]}/")
+        self.load()
+
+    def tree_menu(self, pos):
+        if self.tree.itemAt(pos):
+            m = QMenu(self)
+            d = self.tree.itemAt(pos).data(0, Qt.ItemDataRole.UserRole)
+            if d is None:
+                return
+            sh = self.hist.get(d[0], {}).get(d[1], {}) if len(d) == 2 else {}
+            if sh.get("series"):
+                self.bm_submenu(m, d[1], sh["series"], sh.get("cover", ""))
+            m.addAction("Eliminar del registro", self.tree_delete)
+            m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def tree_delete(self):
+        for it in self.tree.selectedItems():
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            if len(d) == 3:
+                self.hist.get(d[0], {}).get(d[1], {}).get("eps", {}).pop(d[2], None)
+            elif len(d) == 2:
+                self.hist.get(d[0], {}).pop(d[1], None)
+            else:
+                self.hist.pop(d[0], None)
+        for host in list(self.hist):  # limpia carpetas vacías
+            for show in [s for s, sh in self.hist[host].items() if not sh["eps"]]:
+                del self.hist[host][show]
+            if not self.hist[host]:
+                del self.hist[host]
+        self.save_hist()
+
+    # --- Marcadores (carpetas > series: solo título, enlace y portada) ---
+    def bm_submenu(self, menu, title, url, cover):
+        sub = menu.addMenu("Marcadores: añadir / mover a…")
+        for p in bm.paths(self.bm):
+            sub.addAction("/".join(p), lambda _=False, p=p: self.bm_add(p, title, url, cover))
+
+    def bm_add(self, path, title, url, cover=""):
+        def put(c):
+            bm.add(self.bm, path, title, url, c)
+            self.bm_save()
+            self.status.showMessage(f"«{title}» → {'/'.join(path)}", 4000)
+        if cover:
+            put(cover)
+        else:  # una sola petición a la ficha para guardar su portada; si falla se guarda sin ella
+            self.run(S.series_info, lambda info: put(info["cover"]), self.st, url, bad=lambda m: put(""))
+
+    def bm_save(self):
+        bm.save(self.bm)
+        self.fill_bm()
+
+    def fill_bm(self):
+        self.bmtree.clear()
+
+        def build(parent, node, path):
+            for f in node["folders"]:
+                fi = QTreeWidgetItem(parent, [f"📁 {f['name']}"])
+                fi.setData(0, Qt.ItemDataRole.UserRole, ("f", path + (f["name"],)))
+                build(fi, f, path + (f["name"],))
+                fi.setExpanded(True)
+            for it in node["items"]:
+                ii = QTreeWidgetItem(parent, [it["title"]])
+                ii.setData(0, Qt.ItemDataRole.UserRole, ("i", it["url"]))
+                ii.setToolTip(0, it["url"])
+                if it["cover"] in self.covers:
+                    ii.setIcon(0, self.covers[it["cover"]])
+                elif it["cover"]:
+                    self.load_cover(it["cover"])
+        build(self.bmtree, self.bm, ())
+
+    def load_cover(self, url):
+        """Miniatura opcional: solo si el host de la imagen está en la allowlist (si no, se omite)."""
+        try:
+            S.check_url(url, self.st["allowlist"])
+        except S.Blocked:
+            return
+        self.covers[url] = QIcon()  # marca "en curso"
+
+        def done(data):
+            pm = QPixmap()
+            if pm.loadFromData(data):
+                self.covers[url] = QIcon(pm.scaledToHeight(48))
+                self.fill_bm()
+        self.run(S.fetch_image, done, self.st, url, bad=lambda m: None)
+
+    def bm_sel(self, pos=None):
+        it = self.bmtree.itemAt(pos) if pos is not None else (self.bmtree.selectedItems() or [None])[0]
+        return it.data(0, Qt.ItemDataRole.UserRole) if it else None
+
+    def bm_open(self, it):
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d[0] == "i":
+            self.url.setText(d[1])
+            self.load()
+
+    def bm_remove(self):
+        d = self.bm_sel()
+        if d and d[0] == "i":
+            bm.remove(self.bm, d[1])
+            self.bm_save()
+
+    def bm_menu(self, pos):
+        d, m = self.bm_sel(pos), QMenu(self)
+        if d is None:
+            m.addAction("Nueva carpeta…", lambda _=False: self.bm_new(()))
+        elif d[0] == "i":
+            m.addAction("Abrir serie", lambda _=False: (self.url.setText(d[1]), self.load()))
+            sub = m.addMenu("Mover a…")
+            hit = bm.find(self.bm, d[1])
+            for p in bm.paths(self.bm):
+                sub.addAction("/".join(p), lambda _=False, p=p: (bm.add(self.bm, p, hit[1]["title"], d[1], hit[1]["cover"]), self.bm_save()))
+            m.addAction("Quitar de marcadores", self.bm_remove)
+        else:
+            p = d[1]
+            m.addAction("Nueva subcarpeta…", lambda _=False: self.bm_new(p))
+            m.addAction("Renombrar…", lambda _=False: self.bm_rename(p))
+            m.addAction("Eliminar carpeta (y lo que contiene)", lambda _=False: self.bm_delete(p))
+        m.exec(self.bmtree.viewport().mapToGlobal(pos))
+
+    def bm_new(self, parent):
+        name, ok = QInputDialog.getText(self, "Nueva carpeta", "Nombre:")
+        if ok and not bm.new_folder(self.bm, parent, name):
+            self.status.showMessage("Nombre vacío o ya existente en esa carpeta", 4000)
+        self.bm_save()
+
+    def bm_rename(self, path):
+        name, ok = QInputDialog.getText(self, "Renombrar carpeta", "Nombre:", text=path[-1])
+        if ok and not bm.rename(self.bm, path, name):
+            self.status.showMessage("Nombre vacío o ya existente en esa carpeta", 4000)
+        self.bm_save()
+
+    def bm_delete(self, path):
+        n = bm.folder(self.bm, path)
+        if (n["items"] or n["folders"]) and QMessageBox.question(self, "Eliminar carpeta", f"«{path[-1]}» y todo lo que contiene se quitará de marcadores. ¿Continuar?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        bm.delete(self.bm, path)
+        self.bm_save()
+
+    def dl_series(self, url):
+        self.status.showMessage("Cargando episodios de la serie…")
+        self.run(S.load, self.dl_series_pick, self.st, url)
+
+    def dl_series_pick(self, eps):
+        if not eps:
+            return self.status.showMessage("La serie no tiene episodios", 4000)
+        self.status.clearMessage()
+        d = DownloadDialog(eps, 0, self.st, self)
+        d.count.setValue(len(eps))  # por defecto, la serie entera
+        if d.exec():
+            for e in d.chosen():
+                self.enqueue(e)
+
+    # --- Descargas / biblioteca ---
+    def enqueue(self, ep):
+        k = lib.key(ep)
+        if ep.get("open") or ep.get("key") or not k or lib.get(ep) or any(lib.key(q) == k for q in self.dlq) or (self.dl_busy and lib.key(self.dl_cur) == k):
+            return
+        self.dlq.append(ep)
+        self.next_dl()
+
+    def next_dl(self):
+        if self.dl_busy or not self.dlq:
+            return
+        ep = self.dl_cur = self.dlq.pop(0)
+        self.dl_busy, self.dl_stop, self.dl_info = True, False, None
+        self.run(S.save, lambda res, ep=ep: self.dl_done(ep, res), self.st, ep, 0, lambda: self.dl_stop,
+                 lambda n, size: setattr(self, "dl_info", (n, size)), bad=self.dl_fail)
+
+    def dl_done(self, ep, res):
+        lib.add(ep, *res)
+        self.dl_busy = False
+        self.fill_dl()
+        used, cap = lib.total(), self.st["max_total_gb"] << 30
+        if used >= 0.8 * cap and not self.warned:  # aviso antes de llegar al tope
+            self.warned = True
+            QMessageBox.warning(self, "Descargas casi llenas", f"Llevas {used / 2**30:.1f} GB de {self.st['max_total_gb']} GB. Al llegar al tope las "
+                                "descargas se detendrán. Borra series ya vistas o sube el límite en Ajustes.")
+        elif used < 0.8 * cap:
+            self.warned = False
+        self.status.showMessage(f"Descargado: {ep['title']}", 4000)
+        self.next_dl()
+
+    def dl_fail(self, msg):
+        self.dl_busy = False
+        if msg.startswith("Limit: "):  # se superaría el límite por archivo / total: avisar y ofrecer subirlo
+            kind, need, text = msg[7:].split("|", 2)
+            if QMessageBox.question(self, "Límite de descargas", f"«{self.dl_cur['title']}»: {text}.\n\n¿Subir el límite a {need} GB y reintentar?") \
+                    == QMessageBox.StandardButton.Yes:
+                self.st["max_file_gb" if kind == "file" else "max_total_gb"] = int(need)
+                config.save_settings(self.st)
+                self.dlq.insert(0, self.dl_cur)
+            elif kind == "total":
+                self.dlq.clear()  # el resto también fallaría
+            return self.next_dl()
+        self.status.showMessage(f"Descarga fallida: {msg}", 10000)
+        if "Cancelado" not in msg:
+            self.next_dl()
+
+    def dl_cancel(self):
+        self.dlq.clear()
+        self.dl_stop = True
+
+    def list_menu(self, pos):
+        it = self.list.itemAt(pos)
+        if not it or not self.eps:
+            return
+        r, m = self.list.row(it), QMenu(self)
+        if self.eps[0].get("open"):  # resultado de búsqueda = una serie entera
+            e = self.eps[r]
+            m.addAction("Abrir serie", lambda _=False: self.play(r))
+            m.addAction("Descargar serie…", lambda _=False: self.dl_series(e["open"]))
+            self.bm_submenu(m, e["title"], e["open"], e.get("cover", ""))
+            return m.exec(self.list.viewport().mapToGlobal(pos))
+        m.addAction("Descargar este episodio", lambda: self.enqueue(self.eps[r]))
+        m.addAction("Descargar varios episodios… (cuántos / cuáles)", self.dl_dialog)
+        m.addAction(f"Descargar toda la serie / temporada ({len(self.eps)})", self.dl_all)
+        m.addAction("Cancelar descargas", self.dl_cancel)
+        e0 = self.eps[0]
+        if e0.get("series_url"):
+            self.bm_submenu(m, e0.get("show") or e0["series_url"], e0["series_url"], e0.get("cover", ""))
+        m.exec(self.list.viewport().mapToGlobal(pos))
+
+    def dl_dialog(self):
+        if not self.eps or self.eps[0].get("open") or self.eps[0].get("key"):
+            return self.status.showMessage("Abre primero una serie para elegir qué descargar", 4000)
+        d = DownloadDialog(self.eps, max(self.i, 0), self.st, self)
+        if d.exec():
+            for e in d.chosen():
+                self.enqueue(e)
+
+    def dl_all(self):
+        if QMessageBox.question(self, "Descargar todo", f"Se descargarán {len(self.eps)} episodios uno tras otro "
+                                f"(hasta {self.st['max_total_gb']} GB en total). ¿Continuar?") == QMessageBox.StandardButton.Yes:
+            for e in self.eps:
+                self.enqueue(e)
+
+    def fill_dl(self):
+        self.dltree.clear()
+        shows, ents = {}, lib.entries()
+        for k, e in ents.items():
+            shows.setdefault(e["show"], []).append((k, e))
+        for show, items in sorted(shows.items()):
+            si = QTreeWidgetItem(self.dltree, [f"{show}  ({len(items)})"])
+            si.setData(0, Qt.ItemDataRole.UserRole, (show,))
+            for k, e in sorted(items, key=lambda x: S.natural_key(x[1]["title"])):
+                ei = QTreeWidgetItem(si, [f"{e['title']}  ·  {e['size'] >> 20} MB"])
+                ei.setData(0, Qt.ItemDataRole.UserRole, (show, k))
+            si.setExpanded(True)
+        if not shows:
+            self.placeholder(self.dltree, "Aún no hay episodios descargados.\nBotón ⬇ junto al reproductor.")
+        self.dlhead.setText(f"📁 {config.DOWNLOADS}\n{sum(e.get('size', 0) for e in ents.values()) / 2**30:.1f} GB de {self.st['max_total_gb']} GB · {len(ents)} episodios")
+
+    def dl_open(self, it):
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        items = sorted(((k, e) for k, e in lib.entries().items() if e["show"] == d[0]), key=lambda x: S.natural_key(x[1]["title"]))
+        self.eps = [{"title": e["title"], "show": e["show"], "key": k, "qualities": None, "subs": []} for k, e in items]
+        self.search = None
+        self.sbox.hide()
+        self.fill_list()
+        self.go = False
+        if self.eps:
+            self.play(next((n for n, e in enumerate(self.eps) if len(d) == 2 and e["key"] == d[1]), 0))
+
+    def dl_open_folder(self):
+        config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(config.DOWNLOADS)))
+
+    def dl_show(self, path):
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", f"/select,{path}"])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+    def dl_keys(self):
+        ks = []
+        for it in self.dltree.selectedItems():
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            ks += [d[1]] if len(d) == 2 else [k for k, e in lib.entries().items() if e["show"] == d[0]]
+        return list(dict.fromkeys(ks))
+
+    def dl_move(self):
+        ks = self.dl_keys()
+        if not ks:
+            return self.status.showMessage("Selecciona un episodio o una serie de la lista", 4000)
+        dest = QFileDialog.getExistingDirectory(self, "Mover los archivos a…")
+        if not dest:
+            return
+
+        def work(keys, d):
+            out, fails = [], []
+            for k in keys:
+                try:
+                    out.append(lib.move_out(k, d))
+                except OSError as e:
+                    fails.append(str(e))
+            return out, fails
+
+        def done(res):
+            self.fill_dl()
+            self.status.showMessage(f"Movidos {len(res[0])} archivo(s) a {dest}" + (f" · {len(res[1])} fallaron: {res[1][0]}" if res[1] else ""), 10000)
+        self.status.showMessage("Moviendo archivos…")
+        self.run(work, done, ks, dest)
+
+    def dl_menu(self, pos):
+        it = self.dltree.itemAt(pos)
+        if it:
+            m = QMenu(self)
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            if d is None:
+                return
+            if len(d) == 2 and lib.entries().get(d[1]):
+                m.addAction("Mostrar en el Explorador", lambda _=False: self.dl_show(lib.entries()[d[1]]["path"]))
+            m.addAction("Mover fuera de la app…", self.dl_move)
+            m.addAction("Borrar archivo(s)", self.dl_delete)
+            m.exec(self.dltree.viewport().mapToGlobal(pos))
+
+    def dl_delete(self):
+        for it in self.dltree.selectedItems():
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            ks = [d[1]] if len(d) == 2 else [k for k, e in lib.entries().items() if e["show"] == d[0]]
+            for k in ks:
+                self.trash_add(lib.forget(k))
+        self.trash_try()
+        self.fill_dl()
+
+    def drop(self, ep):
+        self.trash_add(lib.forget(lib.key(ep)))
+        self.fill_dl()
+
+    def drop_show(self, show):
+        for k, e in lib.entries().items():
+            if e["show"] == (show or "sin_serie"):
+                self.trash_add(lib.forget(k))
+        self.fill_dl()
+
+    def trash_add(self, path):
+        if path:
+            self.trash.add(path)
+
+    def trash_try(self):
+        """Borra lo pendiente; si VLC aún tiene el archivo abierto se reintenta más tarde."""
+        for p in list(self.trash):
+            try:
+                Path(p).unlink(missing_ok=True)
+                self.trash.discard(p)
+                Path(p).parent.rmdir()
+            except OSError:
+                pass
+
+    def step(self, d):
+        self.play(self.i + d)
+
+    def toggle(self):
+        if self.hold:  # pulsó ⏯ mientras cargaba: reproducir en cuanto esté listo
+            self.hold = False
+            self.player.audio_set_mute(False)
+            return
+        if self.player.get_state() in (vlc.State.NothingSpecial, vlc.State.Stopped, vlc.State.Ended):
+            self.player.play()
+        else:
+            self.player.pause()
+
+    def seek(self, ms):
+        self.player.set_time(max(0, self.player.get_time() + ms))
+
+    def fullscreen(self):
+        on = not self.isFullScreen()
+        for w in (self.bar, self.side, self.ctrl, self.status):
+            w.setVisible(not on)
+        self.showFullScreen() if on else self.showNormal()
+
+    def tick(self):
+        state = self.player.get_state()
+        if state == vlc.State.Playing:
+            if self.pending_seek:
+                self.player.set_time(self.pending_seek)
+                self.pending_seek = 0
+            if self.hold:
+                self.hold = False
+                self.player.set_pause(1)
+                self.player.audio_set_mute(False)
+            if not self.subs_ready and self.player.video_get_spu_count() > 0:
+                self.subs_ready = True
+                self.subs.clear()
+                self.subs.setEnabled(True)
+                for sid, name in self.player.video_get_spu_description():
+                    self.subs.addItem(name.decode(errors="replace"), sid)
+            if not self.cur_seen and self.player.get_position() > 0.9:
+                self.cur_seen = True
+                self.set_seen(self.cur, True)
+                if self.st["del_series"] and self.cur is self.eps[-1]:  # último episodio terminado: la serie entera
+                    self.drop_show(self.cur.get("show"))
+        elif state == vlc.State.Ended and self.st["autoplay"] and self.i + 1 < len(self.eps):
+            self.go = True
+            self.step(1)
+            return
+        if not self.slider.isSliderDown():
+            self.slider.setValue(int(max(self.player.get_position(), 0) * 1000))
+        t, n = max(self.player.get_time(), 0) // 1000, max(self.player.get_length(), 0) // 1000
+        self.t_cur.setText(f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if n >= 3600 else f"{t // 60}:{t % 60:02d}")
+        self.t_len.setText(f"{n // 3600}:{n % 3600 // 60:02d}:{n % 60:02d}" if n >= 3600 else f"{n // 60}:{n % 60:02d}")
+        self.ticks += 1
+        if self.dl_busy and self.dl_info:
+            n, size = self.dl_info
+            self.dl_label.setText(f"⬇ {self.dl_cur['title']} {n * 100 // size}%" if size else f"⬇ {self.dl_cur['title']} {n >> 20} MB")
+            self.dl_label.setText(self.dl_label.text() + (f" (+{len(self.dlq)})" if self.dlq else ""))
+        elif not self.dl_busy:
+            self.dl_label.clear()
+        n = self.proxy.count
+        self.sec_label.setText(f"🛡 {n} bloqueadas" if n else "🛡")
+        self.sec_label.setToolTip("Conexiones bloqueadas por el proxy de filtrado:\n" + ("\n".join(f"{t}  {tg}  — {w}" for t, tg, w in list(self.proxy.blocked)[-12:]) or "ninguna"))
+        if self.ticks % 10 == 0:
+            self.trash_try()
+        if self.ticks % 10 == 0 and state == vlc.State.Playing:
+            self.save_resume()
+
+    def save_resume(self):
+        if not self.st["ephemeral"] and self.i >= 0:
+            config.save_resume(self.source, self.i, max(self.player.get_time(), 0))
+
+    # --- Ajustes / cierre ---
+    # --- Actualizaciones ---
+    def check_update(self, manual):
+        self.run(update.check, lambda info: self.update_found(info, manual), bad=lambda m: manual and self.status.showMessage(f"No se pudo comprobar: {m}", 8000))
+
+    def update_click(self):
+        if self.new:
+            self.update_ask()
+        else:
+            self.status.showMessage("Buscando actualizaciones…", 3000)
+            self.check_update(True)
+
+    def update_found(self, info, manual):
+        self.new = info
+        if not info:
+            return manual and self.status.showMessage(f"AnimeR {update.VERSION} está al día", 5000)
+        self.upd_btn.setText(f"⬆ {info['version']}")
+        self.upd_btn.setObjectName("primary")
+        self.upd_btn.setStyle(self.upd_btn.style())  # reaplica el estilo con el nuevo nombre
+        self.upd_btn.setToolTip("Hay una versión nueva: clic para actualizar")
+        self.status.showMessage(f"Hay una versión nueva: {info['version']}", 15000)
+        self.update_ask()
+
+    def update_ask(self):
+        i = self.new
+        m = QMessageBox(QMessageBox.Icon.Question, "Actualización disponible", f"AnimeR {i['version']} (tienes la {update.VERSION}). ¿Actualizar ahora?", parent=self)
+        m.setInformativeText(i["notes"])
+        go = m.addButton("Actualizar", QMessageBox.ButtonRole.AcceptRole)
+        m.addButton("Más tarde", QMessageBox.ButtonRole.RejectRole)
+        m.exec()
+        if m.clickedButton() is go:
+            self.status.showMessage("Descargando actualización…")
+            self.run(update.stage, self.update_apply, i)
+
+    def update_apply(self, staged):
+        if staged is None:
+            return QMessageBox.information(self, "AnimeR", "Código actualizado. Cierra y vuelve a abrir la app.")
+        self.close()
+        try:
+            update.apply(staged)
+        except Exception as e:  # la ventana ya se cerró: el aviso sale suelto
+            QMessageBox.critical(None, "AnimeR", f"No se pudo aplicar la actualización: {e}")
+        QApplication.quit()
+
+    def settings(self):
+        d = SettingsDialog(self.st, self)
+        if d.exec():
+            self.st = {**self.st, **d.result_settings()}
+            config.save_settings(self.st)
+            self.player.stop()  # recrea VLC para aplicar el proxy
+            self.init_vlc()
+            self.status.showMessage("Ajustes guardados", 3000)
+
+    def closeEvent(self, e):
+        self.st.update(geometry=bytes(self.saveGeometry().toBase64()).decode(), volume=self.vol.value())
+        config.save_settings(self.st)
+        self.save_resume()
+        self.proxy.close()
+        self.gw.close()
+        self.dl_cancel()
+        self.player.stop()
+        for j in list(self.jobs):
+            j.wait(5000)
+        if self.cur is not None and self.cur_seen and self.st["del_episode"]:
+            self.drop(self.cur)
+        self.trash_try()
+        if self.st["ephemeral"]:
+            config.clear_resume()
+            config.HISTORY_FILE.unlink(missing_ok=True)
+            (config.DIR / "downloads.json").unlink(missing_ok=True)
+            for ent in lib.entries().values():  # solo lo que descargó la app; el resto de la carpeta Vídeos no se toca
+                Path(ent["path"]).unlink(missing_ok=True)
+        super().closeEvent(e)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    if sys.platform == "win32":
+        app.setFont(QFont("Segoe UI", 10))
+    elif sys.platform == "darwin":
+        os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"  # una app de macOS no hereda el PATH de la terminal (ffprobe)
+    app.setStyleSheet(style())
+    w = Player()
+    w.show()
+    sys.exit(app.exec())

@@ -1,0 +1,63 @@
+# AnimeR
+
+Reproductor nativo (PyQt6 + libVLC) para contenido . No renderiza HTML ni ejecuta JavaScript.
+
+## Estructura
+
+```
+zeroweb_player/
+├── app.py            # GUI, reproductor VLC, atajos, reanudar
+├── sources.py        # Archive.org (JSON) + yt-dlp (solo metadatos) + allowlist
+├── config.py         # settings.json / resume.json en ~/.zeroweb_player/
+├── test_sources.py   # autocomprobación de la allowlist (sin red)
+└── requirements.txt
+```
+
+## Por qué es seguro (Zero-Web)
+
+- La app **no renderiza HTML ni ejecuta JavaScript**: las páginas del sitio se leen con un parser de texto (`html.parser`) que solo extrae enlaces, la tabla de descargas y el JSON-LD de los resultados. Sin motor web no hay anuncios, pop-ups ni rastreadores; los `<iframe>`/`<video>` de otros hosts se ignoran.
+- Cada página se lee con **tope de 2 MB**; los enlaces a otros episodios/series deben ser del mismo host.
+- **Allowlist + HTTPS obligatorio** en cada petición, **cada redirección**, el embed, el flujo final (se resuelve y revalida antes de dárselo a VLC) y los subtítulos. Las entradas que son sufijos públicos (`com`, `co.uk`) se ignoran y el diálogo de Ajustes las rechaza.
+- **DNS**: un dominio que resuelve a una IP privada/local se bloquea (las IP literales solo si están en la allowlist). Límite: requests vuelve a resolver al conectar, una carrera de rebinding sigue siendo teóricamente posible.
+- **Todo el tráfico pasa por un filtro** (`proxy.py`):
+  - *Proxy local* (127.0.0.1, clave aleatoria, solo `CONNECT`/HTTPS): `requests` y yt-dlp salen por él. Valida cada conexión contra la allowlist (también las redirecciones y lo que siga el extractor genérico de yt-dlp), solo puerto 443 o el que la app haya validado, y **fija el DNS**: resuelve él, rechaza IPs no públicas y conecta a la IP comprobada (cierra el DNS rebinding). Máx. 48 conexiones, cabeceras ≤ 8 KB. Las conexiones bloqueadas se cuentan en 🛡 de la barra de estado (con el detalle en el tooltip).
+  - *Pasarela de medios*: VLC **nunca abre conexiones a internet**; solo lee `http://127.0.0.1/…` (clave aleatoria) y la pasarela pide el vídeo/subtítulo con `fetch` (allowlist, DNS, `Referer` del embed, redirecciones revalidadas, `Range` para saltar). Su opción `--http-proxy` no cubre HTTPS, por eso no se usa.
+- **Descargas**: extensión permitida, firma, **verificación con ffprobe** (demuxer forzado, sin protocolos de red, con flujo de vídeo y duración), tope por archivo (**4 GB**) y total (**15 GB**), ambos subibles en Ajustes o al saltar el aviso, 4 h por descarga y espacio libre. La app avisa al llegar al 80 % del tope y antes de descargar si se superaría. Los archivos llevan la **marca de origen de Windows** (`Zone.Identifier`). Se guardan en `Vídeos/ZeroWebPlayer/<serie>/` con su **SHA-256** en `downloads.json` y se **reverifican antes de reproducir**; el índice solo vale para rutas dentro de esa carpeta.
+- Descarga por adelantado (opcional): episodio actual + siguientes (1–10); borrado al terminar el episodio / la serie. Manual: botón **⬇ Descargar…** o clic derecho: uno, serie entera, o un diálogo para elegir cuántos desde el episodio actual o cuáles marcar. Pestaña **Descargas** para verlas sin conexión.
+- `settings.json`, `history.json`, `resume.json` se validan al leerlos; un JSON manipulado se ignora. VLC arranca con `--no-lua` y sin autodetectar subtítulos del disco, y avisa si es anterior a 3.0.21.
+- Dependencias **fijadas** (`requirements.txt`); el `.exe` se publica con su `.sha256`.
+- "Modo efímero" borra historial, resume, índice y los archivos descargados por la app al cerrar. `requests` ignora proxies del entorno.
+- **Búsqueda y registro**: si la web tiene buscador (formulario GET) aparece a la derecha; "Recientes" guarda sitio > serie > episodio en `history.json` (marcar visto, eliminar). Texto sin URL busca en Archive.org.
+
+## Descarga y actualizaciones
+
+Descarga la última versión desde **Releases**: `AnimeR-windows.exe` o `AnimeR-macos.zip` (Apple Silicon; necesita [VLC](https://www.videolan.org/) y ffmpeg instalados; la primera vez, clic derecho → Abrir porque no está firmada con Apple).
+
+- Al arrancar, AnimeR consulta el repo y avisa si hay versión nueva (desactivable en Ajustes). El botón **⟳** de la barra la busca a mano; **⬆ x.y.z** significa que hay una pendiente.
+- Se descarga solo de las Releases de este repo, se **verifica el SHA-256** y se reemplaza el programa y se reinicia (en macOS, la `.app`). Desde código fuente hace `git pull`.
+- **Publicar una versión** (desarrollador): `release.bat 1.1.0` sube el número, etiqueta y empuja; GitHub Actions pasa los tests, compila Windows y macOS y crea la Release.
+
+## Instalación (desde código)
+
+1. Python 3.10+ y **VLC** (misma arquitectura que Python, 64 bits normalmente):
+   - Windows: https://www.videolan.org/vlc/ (o `winget install VideoLAN.VLC`)
+   - Linux: `sudo apt install vlc` · macOS: `brew install --cask vlc`
+2. `pip install -r requirements.txt`
+3. `python app.py`
+
+- Límites conocidos
+- **Proxy externo**: HTTP o SOCKS4/5 en Ajustes; el proxy local encadena por él (también para VLC). El encadenado SOCKS5 está probado con un servidor SOCKS de prueba, no con uno real.
+- El proxy filtra por **host y puerto**, no ve el contenido (TLS de extremo a extremo). Un host permitido sigue pudiendo servir contenido malicioso: por eso las descargas se verifican con ffprobe.
+- Calidades de yt-dlp: solo formatos progresivos (audio+vídeo juntos), normalmente ≤720p en YouTube.
+
+## Marcadores
+
+Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vistos*) con **series** (solo título, enlace y URL de portada; nunca episodios) en `bookmarks.json`. Clic derecho en una serie (resultado de búsqueda, serie abierta o serie en *Recientes*) → *Marcadores: añadir / mover a…*; en la pestaña puedes mover, quitar, crear, renombrar y eliminar carpetas. Una serie vive en una sola carpeta. La miniatura de la portada solo se descarga si el host de la imagen está en la allowlist. En un resultado de búsqueda, clic derecho → *Descargar serie…*.
+
+## Interfaz
+
+- Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad, subtítulos y volumen ya se pueden usar (⏯ para empezar).
+- La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
+- Barra de tiempo ancha con tiempo al pasar el ratón, ±10 s, velocidad 0.75×–2×, resolución real en el selector de calidad.
+- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos: `Espacio`, `←/→` ±10 s, `I` salta 85 s (intro), `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `F` pantalla completa.
+- Se recuerdan el tamaño de la ventana, el volumen y la última opción idioma · servidor elegida (se aplica a los siguientes episodios si la tienen).

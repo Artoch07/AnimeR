@@ -1,0 +1,124 @@
+"""Autocomprobación del proxy de filtrado (solo red local, sin internet): python test_proxy.py"""
+import base64
+import socket
+import threading
+from urllib.parse import urlparse
+
+import proxy as P
+import sources as S
+
+
+def serve(handler):
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=handler, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def echo(c):
+    while d := c.recv(1024):
+        c.sendall(d.upper())
+
+
+def socks5(c):  # SOCKS5 mínimo sin autenticación, para probar el encadenado
+    c.recv(3)
+    c.sendall(b"\x05\x00")
+    h = c.recv(4)
+    host = c.recv(c.recv(1)[0]).decode() if h[3] == 3 else socket.inet_ntoa(c.recv(4))
+    port = int.from_bytes(c.recv(2), "big")
+    u = socket.create_connection((host if host != "localhost" else "127.0.0.1", port))
+    c.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+    threading.Thread(target=lambda: [u.sendall(d) for d in iter(lambda: c.recv(1024), b"")], daemon=True).start()
+    for d in iter(lambda: u.recv(1024), b""):
+        c.sendall(d)
+
+
+def connect(px, target, auth=True, method="CONNECT"):
+    s = socket.create_connection(("127.0.0.1", px.port), timeout=5)
+    a = f"Proxy-Authorization: Basic {base64.b64encode(f'zw:{px.token}'.encode()).decode()}\r\n" if auth else ""
+    s.sendall(f"{method} {target} HTTP/1.1\r\nHost: {target}\r\n{a}\r\n".encode())
+    return s, s.recv(1024).split(b"\r\n")[0].decode()
+
+
+up, allow = [""], ["127.0.0.1", "archive.org"]
+px = P.FilterProxy(lambda: allow, lambda: up[0])
+eport = serve(echo)
+
+# 1. puerto no autorizado -> 403; autorizado -> túnel que funciona
+assert connect(px, f"127.0.0.1:{eport}")[1].endswith("403 Forbidden")
+px.allow_url(f"https://127.0.0.1:{eport}/x")
+s, st = connect(px, f"127.0.0.1:{eport}")
+assert st.endswith("200 Connection Established"), st
+s.sendall(b"hola")
+assert s.recv(10) == b"HOLA"
+# 2. dominio fuera de la allowlist, sin clave, método distinto de CONNECT, sufijo público
+assert connect(px, "evil.com:443")[1].endswith("403 Forbidden")
+assert connect(px, "archive.org:443", auth=False)[1].endswith("407 Proxy Authentication Required")
+assert connect(px, "archive.org:443", method="GET")[1].endswith("405 Method Not Allowed")
+assert connect(px, "archive.org:22")[1].endswith("403 Forbidden")  # puerto no autorizado
+# 3. DNS rebinding: un nombre permitido que resuelve a una IP privada
+g = socket.getaddrinfo
+socket.getaddrinfo = lambda h, *a, **k: [(2, 1, 6, "", ("10.0.0.5", 443))] if h == "archive.org" else g(h, *a, **k)
+assert connect(px, "archive.org:443")[1].endswith("403 Forbidden")
+socket.getaddrinfo = g
+# 4. cabecera enorme -> se cierra sin respuesta de túnel
+s = socket.create_connection(("127.0.0.1", px.port), timeout=5)
+s.sendall(b"CONNECT x:443 HTTP/1.1\r\n" + b"A: " + b"a" * 20000)
+try:
+    assert s.recv(100) == b""
+except ConnectionResetError:
+    pass
+# 5. encadenado por un proxy SOCKS5 externo
+up[0] = f"socks5://127.0.0.1:{serve(socks5)}"
+s, st = connect(px, f"127.0.0.1:{eport}")
+assert st.endswith("200 Connection Established"), st
+s.sendall(b"socks")
+assert s.recv(10) == b"SOCKS"
+assert px.count >= 5 and all(len(b) == 3 for b in px.blocked)
+# 6. pasarela de medios: Range, ruta/clave inválidas y métodos
+import http.client
+
+
+class Fake:
+    def __init__(self, rng):
+        self.status_code, self.headers = (206, {"Content-Type": "video/mp4", "Content-Range": "bytes 2-5/10", "Content-Length": "4"}) if rng else (200, {"Content-Type": "video/mp4", "Content-Length": "10"})
+        self.data = b"0123456789"[2:6] if rng else b"0123456789"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def iter_content(self, n):
+        yield self.data
+
+
+seen = {}
+S.fetch = lambda st, url, stream=False, params=None, referer=None, headers=None: (seen.update(url=url, ref=referer, h=headers), Fake(headers))[1]
+gw = P.MediaGateway(lambda: {})
+u = urlparse(gw.register("https://cdn.example/a/video.mp4", "https://ref/"))
+assert u.path.endswith("/video.mp4") and u.hostname == "127.0.0.1"
+c = http.client.HTTPConnection(u.hostname, u.port)
+c.request("GET", u.path)
+r = c.getresponse()
+assert r.status == 200 and r.read() == b"0123456789" and seen["ref"] == "https://ref/" and seen["url"] == "https://cdn.example/a/video.mp4"
+c = http.client.HTTPConnection(u.hostname, u.port)
+c.request("GET", u.path, headers={"Range": "bytes=2-5"})
+r = c.getresponse()
+assert r.status == 206 and r.read() == b"2345" and seen["h"] == {"Range": "bytes=2-5"}
+for bad in (u.path.replace("/m/", "/x/"), u.path.replace(gw.token, "mala"), "/m/" + gw.token + "/nada/video.mp4"):
+    c = http.client.HTTPConnection(u.hostname, u.port)
+    c.request("GET", bad)
+    assert c.getresponse().status == 404, bad
+c = http.client.HTTPConnection(u.hostname, u.port)
+c.request("POST", u.path)
+assert c.getresponse().status == 501
+print("OK")

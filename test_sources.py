@@ -1,0 +1,84 @@
+"""Autocomprobación sin red: python test_sources.py"""
+import sources as S
+
+A = ["archive.org", "youtube.com"]
+S.check_url("https://archive.org/details/x", A)
+S.check_url("https://ia800.us.archive.org/a.mp4", A)
+for bad in ("http://archive.org/x", "https://evilarchive.org/x", "https://archive.org.evil.com/x", "file:///etc/passwd"):
+    try:
+        S.check_url(bad, A)
+        raise SystemExit(f"FALLO: permitió {bad}")
+    except S.Blocked:
+        pass
+assert sorted(["ep10", "ep2", "ep1"], key=S.natural_key) == ["ep1", "ep2", "ep10"]
+pg = S._Page()
+pg.feed(open("ejemplo.html", encoding="utf-8").read())
+ep = {}
+S._html_fill(ep, pg, "https://192.168.1.5:8000/ep1.html")
+assert ep["qualities"][0][1] == "https://ip-otro-pc:8000/serie/ep01.mp4", ep
+assert pg.tabs == ["1080p (Original)", "720p (Ligero)"] and pg.links == [], (pg.tabs, pg.links)
+ad = S._Page()
+ad.feed('<video src="https://ads.x/a.mp4"></video><div class="marco-video"><div><video src="v.mp4"></video></div></div><source src="https://ads.x/b.mp4">')
+assert ad.videos == ["v.mp4"], ad.videos
+dl = S._Page()
+dl.feed('<a href="/d/ep1.mkv">1080p</a><a href="https://ads.x/z.mp4">ad</a><a href="/lista">x</a>')
+e2 = {}
+S._html_fill(e2, dl, "https://h.com/ep")
+assert e2["qualities"] == [("1080p", "https://h.com/d/ep1.mkv")] and e2["dl"], e2
+em = S._Page()
+em.feed('<div id="player"><iframe src="https://www.mp4upload.com/embed-x.html?autostart=true"></iframe></div><iframe src="https://ads.x/f"></iframe>')
+assert em.embeds == ["https://www.mp4upload.com/embed-x.html?autostart=true"], em.embeds
+wp = S._Page()
+wp.feed(open("ejemplo_watch.html", encoding="utf-8").read())
+w = {}
+S._html_fill(w, wp, "https://h.com/watch/x/ep-1")
+assert w["qualities"] == [("Subtitulado · MP4Upload", "https://www.mp4upload.com/embed-abc.html"), ("Latino (doblado) · MP4Upload", "https://www.mp4upload.com/embed-def.html")] and not w["dl"], w
+assert wp.eps == [("Episodio 1", "/watch/x/ep-1"), ("Episodio 2", "/watch/x/ep-2")], wp.eps
+fm = S._Page()
+fm.feed('<form action="/auth/login" method="POST"><input name="username" type="text"></form><form action="/filter"><input name="keyword" type="text"></form>')
+assert fm.search == ("/filter", "keyword"), fm.search
+_t = S._text
+S._text = lambda st, url, params=None: '{"@type":"ListItem","position":1,"url":"https:\\/\\/h.com\\/anime\\/x","name":"Tiger \\u0026 Bunny"},{"@type":"ListItem","position":2,"url":"https://evil.com/a","name":"No"},{"@type":"ListItem","position":1,"name":"Inicio","item":"https://h.com/home"}'
+r = S.search({}, "https://h.com/filter", "keyword", "x")
+assert r == [{"title": "Tiger & Bunny", "qualities": None, "subs": [], "open": "https://h.com/anime/x"}] and r.search == ("https://h.com/filter", "keyword")
+S._text = _t
+# --- allowlist: sufijos públicos y DNS ---
+assert S.valid_domain("archive.org") and S.valid_domain("192.168.1.5") and not any(S.valid_domain(d) for d in ("com", "ba", "co.uk", "x_y.com", "a b.com"))
+try:
+    S.check_url("https://evil.com/x", ["com"])
+    raise SystemExit("FALLO: 'com' en la allowlist dejó pasar todo")
+except S.Blocked:
+    pass
+_g = S.socket.getaddrinfo
+S.socket.getaddrinfo = lambda h, p: [(2, 1, 6, "", ("127.0.0.1", 0))]
+try:
+    S._check_dns("https://archive.org/x", "")
+    raise SystemExit("FALLO: dejó pasar un dominio que resuelve a 127.0.0.1")
+except S.Blocked:
+    pass
+S._check_dns("https://192.168.1.5/x", "")  # IP literal autorizada por la allowlist
+S.socket.getaddrinfo = _g
+# --- verificación de vídeo (ffprobe) ---
+import os, shutil, subprocess, tempfile
+if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+    d = tempfile.mkdtemp()
+    ok = os.path.join(d, "ok.mp4")
+    subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=5", ok], check=True)
+    S.verify_media(ok, ".mp4")
+    fake = os.path.join(d, "fake.mp4")
+    open(fake, "wb").write(b"\x00\x00\x00\x20ftypisom" + os.urandom(2000))  # firma válida, contenido basura
+    try:
+        S.verify_media(fake, ".mp4")
+        raise SystemExit("FALLO: ffprobe aceptó un archivo falso con firma válida")
+    except S.Blocked:
+        pass
+    shutil.rmtree(d)
+# --- JSON locales manipulados ---
+import config
+assert config.load_history.__call__() is not None
+import bookmarks as B
+root = B._clean({"name": "", "folders": [{"name": "a", "folders": [], "items": [{"title": "t", "url": "https://h/x"}, {"title": "m", "url": "http://h/y"}]}]})
+assert B.find(root, "https://h/x")[0] == ("a",) and not B.find(root, "http://h/y")
+B.new_folder(root, ("a",), "b"); B.add(root, ("a", "b"), "t", "https://h/x")
+assert B.find(root, "https://h/x")[0] == ("a", "b") and len(B.folder(root, ("a",))["items"]) == 0
+print("OK")
