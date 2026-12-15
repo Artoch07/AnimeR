@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-VERSION = "1.0.5"  # lo sube release.bat; es la única copia
+VERSION = "1.0.6"  # lo sube release.bat; es la única copia
 REPO = "Artoch07/AnimeR"
 ASSET = {"win32": "AnimeR-windows.exe", "darwin": "AnimeR-macos.zip"}.get(sys.platform)
 PREFIX = f"https://github.com/{REPO}/releases/download/"

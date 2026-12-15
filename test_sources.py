@@ -41,6 +41,12 @@ _t = S._text
 S._text = lambda st, url, params=None: '{"@type":"ListItem","position":1,"url":"https:\\/\\/h.com\\/anime\\/x","name":"Tiger \\u0026 Bunny"},{"@type":"ListItem","position":2,"url":"https://evil.com/a","name":"No"},{"@type":"ListItem","position":1,"name":"Inicio","item":"https://h.com/home"}'
 r = S.search({}, "https://h.com/filter", "keyword", "x")
 assert r == [{"title": "Tiger & Bunny", "qualities": None, "subs": [], "open": "https://h.com/anime/x"}] and r.search == ("https://h.com/filter", "keyword")
+_a = S.alt_titles
+S.alt_titles = lambda st, q: ["Ore dake Level Up na Ken", "Solo Leveling"]
+S._text = lambda st, url, params=None: ('{"@type":"ListItem","position":1,"url":"https://h.com/anime/solo","name":"Solo"}' if params["keyword"] == "Ore dake Level Up na Ken" else "")
+r = S.search({}, "https://h.com/filter", "keyword", "leveling")  # «leveling» no da nada, el nombre alternativo sí
+assert [e["open"] for e in r] == ["https://h.com/anime/solo"] and r.search == ("https://h.com/filter", "keyword"), r
+S.alt_titles = _a
 S._text = _t
 # --- allowlist: sufijos públicos y DNS ---
 assert S.valid_domain("archive.org") and S.valid_domain("192.168.1.5") and not any(S.valid_domain(d) for d in ("com", "ba", "co.uk", "x_y.com", "a b.com"))

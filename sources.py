@@ -90,7 +90,7 @@ def _check_dns(url, proxy):
             raise Blocked(f"{host} resuelve a una IP privada/local ({ip})")
 
 
-def fetch(st, url, stream=False, params=None, referer=None, headers=None):
+def fetch(st, url, stream=False, params=None, referer=None, headers=None, json=None):
     """GET que revalida la allowlist (y el DNS) en CADA redirección (requests no lo haría)."""
     s = requests.Session()
     s.trust_env = False  # ignora proxies/variables de entorno ajenos
@@ -103,7 +103,7 @@ def fetch(st, url, stream=False, params=None, referer=None, headers=None):
         else:
             # shortcut: las IP privadas van directas (sin proxy); los hostnames locales no se detectan
             s.proxies = {"http": st["proxy"], "https": st["proxy"]} if st["proxy"] and not _is_lan(url) else {}
-        r = s.get(url, params=params, stream=stream, timeout=20, allow_redirects=False, headers={"User-Agent": UA, **({"Referer": referer} if referer else {}), **(headers or {})})
+        r = s.request("POST" if json else "GET", url, params=params, json=json, stream=stream, timeout=20, allow_redirects=False, headers={"User-Agent": UA, **({"Referer": referer} if referer else {}), **(headers or {})})
         if r.is_redirect:
             url = requests.compat.urljoin(url, r.headers["Location"])
             r.close()
@@ -283,7 +283,7 @@ class Eps(list):
     search = None
 
 
-def search(st, action, field, query):
+def _search_one(st, action, field, query):
     """Usa el buscador GET de la página; lee solo el JSON-LD (ItemList) de los resultados."""
     host = urlparse(action).hostname
     html = _text(st, action, params={field: query})
@@ -299,6 +299,37 @@ def search(st, action, field, query):
         res = Eps({"title": t, "qualities": None, "subs": [], "open": urljoin(action, h)} for h, t in links.items())
     if not res:
         raise ValueError(f"Sin resultados para «{query}»")
+    res.search = (action, field)
+    return res
+
+
+def alt_titles(st, query):
+    """Otros nombres (romaji, inglés) de la serie que mejor encaja en AniList: «solo leveling» -> «Ore dake Level Up na Ken»."""
+    gql = "query($s:String){Page(perPage:1){media(search:$s,type:ANIME,sort:SEARCH_MATCH){title{romaji english}}}}"
+    try:
+        m = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"s": query}}).json()["data"]["Page"]["media"][0]["title"]
+    except Exception:  # shortcut: sin AniList (red, allowlist, sin coincidencia) se busca solo por lo escrito
+        return []
+    return [t for t in dict.fromkeys(m.values()) if t and t.lower() != query.lower()]
+
+
+def search(st, action, field, query):
+    """Busca lo escrito y, además, los otros nombres de la serie (español/inglés/romaji); une los resultados sin repetir."""
+    res = Eps()
+    err = None
+    for i, q in enumerate([query, *alt_titles(st, query)]):
+        try:
+            found = _search_one(st, action, field, q)
+        except ValueError as e:  # sin resultados con ese nombre
+            err = e
+            continue
+        except Exception:
+            if i == 0:
+                raise
+            continue
+        res += [e for e in found if e["open"] not in {x["open"] for x in res}]
+    if not res:
+        raise err
     res.search = (action, field)
     return res
 

@@ -27,7 +27,7 @@ zeroweb_player/
 - `settings.json`, `history.json`, `resume.json` se validan al leerlos; un JSON manipulado se ignora. VLC arranca con `--no-lua` y sin autodetectar subtítulos del disco, y avisa si es anterior a 3.0.21.
 - Dependencias **fijadas** (`requirements.txt`); el `.exe` se publica con su `.sha256`.
 - "Modo efímero" borra historial, resume, índice y los archivos descargados por la app al cerrar. `requests` ignora proxies del entorno.
-- **Búsqueda y registro**: si la web tiene buscador (formulario GET) aparece a la derecha; "Recientes" guarda sitio > serie > episodio en `history.json` (marcar visto, eliminar). Texto sin URL busca en Archive.org.
+- **Búsqueda y registro**: si la web tiene buscador (formulario GET) aparece a la derecha; "Recientes" guarda sitio > serie > episodio en `history.json` (marcar visto, eliminar). Texto sin URL busca en Archive.org. En el buscador de la web también se prueban los otros nombres de la serie (romaji/inglés) que da AniList (`graphql.anilist.co`, solo se le envía el texto buscado): «leveling» encuentra «Ore dake Level Up na Ken».
 
 ## Descarga y actualizaciones
 
