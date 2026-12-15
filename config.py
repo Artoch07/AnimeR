@@ -6,12 +6,33 @@ DIR = Path.home() / ".zeroweb_player"
 SETTINGS_FILE = DIR / "settings.json"
 RESUME_FILE = DIR / "resume.json"
 HISTORY_FILE = DIR / "history.json"  # {sitio: {serie: {"url": último episodio, "eps": {url: {"title", "seen"}}}}}
-DOWNLOADS = Path.home() / "Videos" / "ZeroWebPlayer"  # episodios descargados, a la vista del usuario (Vídeos)
+DOWNLOADS = Path.home() / "Videos" / "AnimeR_animes"  # episodios descargados, a la vista del usuario (Vídeos)
+_OLD = DOWNLOADS.with_name("ZeroWebPlayer")
+
+
+def _migrate():
+    """Versiones anteriores guardaban en Vídeos/ZeroWebPlayer: se renombra y se corrigen las rutas del índice."""
+    if not _OLD.is_dir() or DOWNLOADS.exists():
+        return
+    try:
+        _OLD.rename(DOWNLOADS)
+        idx = DIR / "downloads.json"
+        if idx.is_file():
+            d = json.loads(idx.read_text(encoding="utf-8"))
+            for e in d.values():
+                if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].startswith(str(_OLD)):
+                    e["path"] = str(DOWNLOADS) + e["path"][len(str(_OLD)):]
+            idx.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError):  # carpeta en uso: se intentará en el próximo arranque
+        pass
+
+
+_migrate()
 
 DEFAULTS = {
     "proxy": "",  # p.ej. http://127.0.0.1:8080 o socks5://127.0.0.1:9050
-    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "voe.sx", "s4.anilist.co"],
-    "search_site": "",     # web con buscador usada por última vez: escribir un nombre busca ahí
+    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "voe.sx", "s4.anilist.co", "animeav1.com"],
+    "search_site": "https://animeav1.com/",  # web con buscador usada por última vez: escribir un nombre busca ahí
     "ephemeral": False,
     "autoplay": True,
     "check_updates": True,  # avisar al arrancar si hay versión nueva en GitHub
@@ -40,6 +61,7 @@ def load_settings():
     for k, v in DEFAULTS.items():  # un valor de tipo equivocado vuelve al por defecto
         if not isinstance(st[k], type(v)) or (isinstance(v, list) and not all(isinstance(i, str) for i in st[k])):
             st[k] = v
+    st["allowlist"] = list(dict.fromkeys(st["allowlist"] + ["animeav1.com"]))  # AnimeAV1 siempre disponible (también con ajustes antiguos)
     st["dl_ahead"] = min(max(st["dl_ahead"], 1), 10)
     return st
 
