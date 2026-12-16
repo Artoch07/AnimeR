@@ -700,7 +700,7 @@ class Player(QMainWindow):
         elif eps:
             self.play(0)
 
-    def play(self, i, qidx=0, seek=0):
+    def play(self, i, qidx=0, seek=0, failed={}):
         if not 0 <= i < len(self.eps):
             return
         if self.eps[i].get("open"):  # resultado de búsqueda -> cargar los episodios de esa serie
@@ -717,14 +717,20 @@ class Player(QMainWindow):
                 self.enqueue(e)
         self.list.setCurrentRow(i)
         self.status.showMessage("Preparando el vídeo… (puede tardar)")
-        def next_server(msg, t=self.token):  # como ani-cli: si un servidor falla se prueba el siguiente antes de rendirse
-            nxt, qs = new.get("qsel", qidx) + 1, new.get("qualities") or []
-            if t == self.token and nxt < len(qs):
-                self.status.showMessage(f"{qs[nxt - 1][0]} falló, probando {qs[nxt][0]}…", 8000)
-                self.play(i, nxt, seek)
+        def next_server(msg, t=self.token):  # como ani-cli: si un servidor falla se prueban todos los demás antes de rendirse
+            if t != self.token:
+                return
+            qs, k = new.get("qualities") or [], new.get("qsel", qidx)
+            bad = {**failed, k: msg}
+            nxt = next((n for n in range(len(qs)) if n not in bad), None)
+            if nxt is not None and k < len(qs):
+                self.status.showMessage(f"{qs[k][0]} falló, probando {qs[nxt][0]}…", 8000)
+                self.play(i, nxt, seek, bad)
+            elif len(bad) > 1:
+                self.status.showMessage("Ningún servidor funcionó — " + " · ".join(f"{qs[n][0]}: {m}" for n, m in bad.items()), 30000)
             else:
                 self.status.showMessage(msg, 10000)
-        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 else None, bad=next_server)
+        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 and not failed else None, bad=next_server)
 
     def goto_ep(self):
         """Saltar a un episodio por su número (series largas), como el selector de ani-cli."""
