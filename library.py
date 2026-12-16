@@ -28,7 +28,7 @@ def _load():
     except (OSError, ValueError):
         return {}
     ok = ("show", "title", "path", "sha256")
-    data = {k: v for k, v in raw.items() if isinstance(v, dict) and all(isinstance(v.get(f), str) for f in ok)} if isinstance(raw, dict) else {}
+    data = {k: {**v, "size": v["size"] if isinstance(v.get("size"), int) else 0} for k, v in raw.items() if isinstance(v, dict) and all(isinstance(v.get(f), str) for f in ok)} if isinstance(raw, dict) else {}
     _cache.update(sig=sig, data=data)
     return dict(data)
 

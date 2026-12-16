@@ -189,6 +189,7 @@ class _Page(HTMLParser):
         self.dls, self.eps = [], []  # filas de la tabla de descargas (servidor, idioma, href) y enlaces a episodios
         self._cells, self._cell, self._rowhref = None, None, None
         self.search, self.show, self._form = None, "", None
+        self.poster = ""
         self.cover, self.series_url = "", ""  # portada (og:image) y ficha de la serie  # buscador GET (acción, campo) y nombre de la serie
         self._tab, self._href, self._text = False, None, ""
         self._depth = 0  # >0 mientras estamos dentro de <div class="marco-video">: fuera de ahí se ignoran los <video> (anuncios)
@@ -201,6 +202,8 @@ class _Page(HTMLParser):
             self.embeds.append(a["src"])
         if tag == "meta" and a.get("property") == "og:image" and (a.get("content") or "").startswith("https://"):
             self.cover = a["content"]
+        if tag == "img" and not self.poster and (a.get("alt") or "").endswith("Poster") and (a.get("src") or "").startswith("https://"):
+            self.poster = a["src"]
         if tag == "form":
             self._form = a.get("action") if (a.get("method") or "get").lower() == "get" else None
         elif tag == "input" and self._form is not None and not self.search and a.get("name") and (a.get("type") or "text") in ("text", "search"):
@@ -265,10 +268,11 @@ def _parse(st, url):
     p, text = _Page(), _text(st, url)
     p.feed(text)
     p.text = text
+    p.cover = p.cover or p.poster
     m = re.search(r'"@type":"TVSeries"[^}]*?"name":"([^"]+)"', text) or re.search(r"<title>(.*?)</title>", text, re.S)
     p.show = (json.loads(f'"{m.group(1)}"') if m and m.re.pattern.startswith('"@') else m.group(1).strip()) if m else ""
     if urlparse(url).path.startswith("/media/"):
-        p.show = re.sub(r"^Ver\s+|\s+Online\b.*$", "", p.show)  # "Ver X Online Sub Español en HD - AnimeAV1" -> "X"
+        p.show = re.sub(r"^Ver\s+|\s+Episodio\s+\d+.*$|\s+Online\b.*$", "", p.show)  # "Ver X Online Sub Español en HD - AnimeAV1" -> "X"
     m = re.search(r'"@type":"TVSeries"[^}]*?"url":"([^"]+)"', text)
     if m:
         u = m.group(1).replace("\\/", "/")
@@ -296,7 +300,9 @@ def _search_one(st, action, field, query):
             t = re.sub(r"^Ver\s+", "", re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", t))).strip())
             if t and h not in links:
                 links[h] = t
-        res = Eps({"title": t, "qualities": None, "subs": [], "open": urljoin(action, h)} for h, t in links.items())
+        covers = {h.group(1): i.group(1) for art in re.findall(r"<article.*?</article>", html, re.S)
+                  if (h := re.search(r'href="(/(?:media|anime)/[\w-]+)"', art)) and (i := re.search(r'<img [^>]*src="(https://[^"]+)"', art))}
+        res = Eps({"title": t, "qualities": None, "subs": [], "open": urljoin(action, h), "cover": covers.get(h, "")} for h, t in links.items())
     if not res:
         raise ValueError(f"Sin resultados para «{query}»")
     res.search = (action, field)
@@ -311,6 +317,14 @@ def alt_titles(st, query):
     except Exception:  # shortcut: sin AniList (red, allowlist, sin coincidencia) se busca solo por lo escrito
         return []
     return [t for t in dict.fromkeys(m.values()) if t and t.lower() != query.lower()]
+
+
+def anilist_id(st, name):
+    """ID de AniList de la serie que se llama exactamente así (romaji, inglés o sinónimo); 0 si no hay ninguna. Sirve para saber que «Overgeared» y «Tempal» son el mismo anime."""
+    gql = "query($s:String){Page(perPage:5){media(search:$s,type:ANIME,sort:SEARCH_MATCH){id synonyms title{romaji english}}}}"
+    norm = lambda t: re.sub(r"[\W_]+", "", (t or "").casefold())
+    found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"s": name}}).json()["data"]["Page"]["media"]
+    return next((m["id"] for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])])), 0)
 
 
 def search(st, action, field, query):
@@ -428,6 +442,31 @@ def probe_res(url):
 def series_info(st, url):
     """Portada (og:image) de una ficha, para guardarla en marcadores."""
     return {"cover": _parse(st, url).cover}
+
+
+def _pick_op(data, length):
+    """De la respuesta de AniSkip, (inicio, fin) en segundos del opening medido sobre un vídeo de esta misma duración; None si no hay."""
+    best, diff = None, 5
+    for x in (data.get("results") or []) if isinstance(data, dict) else []:
+        try:
+            a, b, d = float(x["interval"]["startTime"]), float(x["interval"]["endTime"]), abs(float(x["episodeLength"]) - length)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if d <= diff and 0 <= a < b <= length:
+            best, diff = (a, b), d
+    return best
+
+
+def op_times(st, url, length):
+    """Opening de un episodio /media/<serie>/<n>: el id de MyAnimeList sale de la propia página y los tiempos, de AniSkip."""
+    m = re.match(r"/media/([\w-]+)/(\d+)/?$", urlparse(url or "").path)
+    if not m:
+        return None
+    mal = re.search(rf'slug:"{re.escape(m[1])}",malId:(\d+)', _text(st, url))  # anclado al slug: los géneros también llevan malId
+    if not mal:
+        return None
+    r = fetch(st, f"https://api.aniskip.com/v2/skip-times/{mal[1]}/{m[2]}", params={"types[]": ["op", "mixed-op"], "episodeLength": 0})
+    return _pick_op(r.json(), length)
 
 
 def fetch_image(st, url, cap=2_000_000):

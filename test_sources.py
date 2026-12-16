@@ -1,4 +1,14 @@
 """Autocomprobación sin red: python test_sources.py"""
+# anilist_id: solo nombre exacto (inglés, romaji o sinónimo); un parecido no vale, juntaría temporadas distintas
+from unittest.mock import patch as _patch
+_media = [{"id": 2, "synonyms": ["Frieren S2"], "title": {"romaji": "Sousou no Frieren 2nd Season", "english": "Frieren Season 2"}}]
+with _patch("sources.fetch") as _f:
+    _f.return_value.json.return_value = {"data": {"Page": {"media": _media}}}
+    import sources as _S
+    assert _S.anilist_id({}, "frieren season 2") == 2
+    assert _S.anilist_id({}, "Frieren S2") == 2
+    assert _S.anilist_id({}, "Sousou no Frieren") == 0
+
 import sources as S
 
 A = ["archive.org", "youtube.com"]
@@ -90,4 +100,21 @@ assert B.find(root, "https://h/x")[0] == ("a", "b") and len(B.folder(root, ("a",
 blob = 'x embeds:{SUB:[{server:"Voe",url:"https://voe.sx/e/a"},{server:"HLS",url:"https://zilla.net/p/1"}],DUB:[{server:"MP4Upload",url:"https://www.mp4upload.com/embed-b.html"}]},downloads:{}'
 assert S._embeds_blob(blob) == [("Doblado · MP4Upload", "https://www.mp4upload.com/embed-b.html"), ("Subtitulado · Voe", "https://voe.sx/e/a")]
 assert [e["title"] for e in S._media_eps('href="/media/x/2" href="/media/x/10" href="/media/x/2"', "https://h.com/media/x")] == ["Episodio 2", "Episodio 10"]
+# Saltar intro: opening elegido por duración del vídeo, id de MAL anclado a la serie, portada y nombre sin «Episodio N»
+data = {"results": [{"interval": {"startTime": 58.7, "endTime": 148.7}, "episodeLength": 1470},
+                    {"interval": {"startTime": 3.2, "endTime": 93.2}, "episodeLength": 1559.9}, {"interval": None}]}
+assert S._pick_op(data, 1560) == (3.2, 93.2) and S._pick_op(data, 1470.5) == (58.7, 148.7)
+assert S._pick_op(data, 1300) is None and S._pick_op([], 1560) is None
+from unittest import mock
+page = 'genres:[{slug:"aventura",malId:2}],slug:"sousou-no-frieren",malId:52991'
+with mock.patch.object(S, "_text", return_value=page), mock.patch.object(S, "fetch") as f:
+    f.return_value.json.return_value = data
+    assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren/1", 1560) == (3.2, 93.2)
+    assert f.call_args.args[1] == "https://api.aniskip.com/v2/skip-times/52991/1"
+    assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren", 1560) is None
+html_ = '<title>Ver Tempal Episodio 1 Sub Español - AnimeAV1</title><img alt="backdrop" src="https://c/1.jpg"><img alt="Tempal Poster" src="https://c/2.jpg">'
+with mock.patch.object(S, "_text", return_value=html_):
+    pp = S._parse({}, "https://animeav1.com/media/tempal/1")
+    assert pp.show == "Tempal" and pp.cover == "https://c/2.jpg", (pp.show, pp.cover)
+
 print("OK")

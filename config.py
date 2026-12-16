@@ -34,7 +34,7 @@ _migrate()
 
 DEFAULTS = {
     "proxy": "",  # p.ej. http://127.0.0.1:8080 o socks5://127.0.0.1:9050
-    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "voe.sx", "s4.anilist.co", "graphql.anilist.co", "animeav1.com"],
+    "allowlist": ["archive.org", "youtube.com", "youtu.be", "googlevideo.com", "mp4upload.com", "voe.sx", "s4.anilist.co", "graphql.anilist.co", "animeav1.com", "api.aniskip.com"],
     "search_site": "https://animeav1.com/",  # web con buscador usada por última vez: escribir un nombre busca ahí
     "ephemeral": False,
     "autoplay": True,
@@ -64,7 +64,7 @@ def load_settings():
     for k, v in DEFAULTS.items():  # un valor de tipo equivocado vuelve al por defecto
         if not isinstance(st[k], type(v)) or (isinstance(v, list) and not all(isinstance(i, str) for i in st[k])):
             st[k] = v
-    st["allowlist"] = list(dict.fromkeys(st["allowlist"] + ["animeav1.com", "graphql.anilist.co"]))  # AnimeAV1 y la búsqueda por otros nombres siempre disponibles (también con ajustes antiguos)
+    st["allowlist"] = list(dict.fromkeys(st["allowlist"] + ["animeav1.com", "graphql.anilist.co", "api.aniskip.com"]))  # AnimeAV1, la búsqueda por otros nombres y «Saltar intro» siempre disponibles (también con ajustes antiguos)
     st["dl_ahead"] = min(max(st["dl_ahead"], 1), 10)
     return st
 
@@ -95,9 +95,9 @@ def load_history():
         for show, sh in (shows.items() if isinstance(shows, dict) else ()):
             if not (isinstance(sh, dict) and isinstance(sh.get("url"), str) and isinstance(sh.get("eps"), dict)):
                 continue
-            eps = {u: e for u, e in sh["eps"].items() if isinstance(e, dict) and isinstance(e.get("title"), str) and isinstance(e.get("seen"), bool)}
+            eps = {u: e for u, e in sh["eps"].items() if isinstance(e, dict) and isinstance(e.get("title"), str) and isinstance(e.get("seen"), bool) and isinstance(e.get("ms", 0), int)}
             if eps:
-                out.setdefault(host, {})[show] = {"url": sh["url"], "eps": eps, **{k: sh[k] for k in ("series", "cover") if isinstance(sh.get(k), str)}}
+                out.setdefault(host, {})[show] = {"url": sh["url"], "eps": eps, **{k: sh[k] for k in ("series", "cover") if isinstance(sh.get(k), str)}, **({"ts": sh["ts"]} if isinstance(sh.get("ts"), (int, float)) else {})}
     return out
 
 
