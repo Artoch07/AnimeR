@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import vlc
 from PyQt6.QtCore import QByteArray, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import QCursor, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QInputDialog,
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
                              QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QLayout, QStackedWidget, QStyle, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -520,12 +520,20 @@ class Player(QMainWindow):
         cv = QVBoxLayout(self.ctrl)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(8)
-        seek = QHBoxLayout()
+        self.seekw = QWidget()
+        seek = QHBoxLayout(self.seekw)
+        seek.setContentsMargins(0, 0, 0, 0)
         seek.setSpacing(10)
         seek.addWidget(self.t_cur)
         seek.addWidget(self.slider, 1)
         seek.addWidget(self.t_len)
-        cv.addLayout(seek)
+        cv.addWidget(self.seekw)
+        # ventana propia: VLC pinta en una ventana nativa y taparía un widget normal puesto encima
+        self.osd = QFrame(self, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.osd.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.osd.setStyleSheet("QFrame{background:#0b0c0f}")
+        self.osd.setWindowOpacity(0.8)
+        QHBoxLayout(self.osd).setContentsMargins(16, 10, 16, 10)
         flow = FlowLayout()
         cv.addLayout(flow)
 
@@ -557,7 +565,7 @@ class Player(QMainWindow):
         group(tb("⬇", self.dl_dialog, "Descargar episodios…"), tb("⛶", self.fullscreen, "Pantalla completa (F)"))
 
         left = QWidget()
-        ll = QVBoxLayout(left)
+        self.left_lay = ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
         ll.addWidget(self.video, 1)
@@ -576,7 +584,7 @@ class Player(QMainWindow):
         self.setMinimumSize(720, 480)
         self.ctrl.setObjectName("ctrl")
         root = QWidget()
-        rl = QVBoxLayout(root)
+        self.root_lay = rl = QVBoxLayout(root)
         rl.setContentsMargins(14, 12, 14, 6)
         rl.setSpacing(10)
         rl.addWidget(self.bar)
@@ -597,6 +605,7 @@ class Player(QMainWindow):
             QShortcut(QKeySequence(key), self, activated=fn)
 
         self.timer = QTimer(self, interval=500, timeout=self.tick)
+        self.fs_timer = QTimer(self, interval=100, timeout=self.fs_tick)
         self.ticks = 0
         self.init_vlc()
         self.fill_tree()
@@ -1234,9 +1243,38 @@ class Player(QMainWindow):
 
     def fullscreen(self):
         on = not self.isFullScreen()
-        for w in (self.bar, self.side, self.ctrl, self.status):
+        for w in (self.bar, self.side, self.ctrl, self.status, self.now):
             w.setVisible(not on)
+        self.root_lay.setContentsMargins(*((0, 0, 0, 0) if on else (14, 12, 14, 6)))
+        for lay in (self.root_lay, self.left_lay):
+            lay.setSpacing(0 if on else 10)
+        if on:  # solo la barra de tiempo pasa a la capa flotante
+            self.osd.layout().addWidget(self.seekw)
+        else:
+            self.osd.hide()
+            self.ctrl.layout().insertWidget(0, self.seekw)
+        self.seekw.show()
+        self.video.setStyleSheet(f"background:#000;border-radius:{0 if on else 10}px")
         self.showFullScreen() if on else self.showNormal()
+        self.mouse_at, self.mouse_idle = QCursor.pos(), 0
+        self.fs_timer.start() if on else self.fs_timer.stop()
+
+    def fs_tick(self):
+        """En pantalla completa la barra de tiempo sale encima del vídeo al mover el ratón y se va a los 1,5 s quieto."""
+        # Se sondea el cursor: sobre la ventana nativa de VLC, Qt no recibe los eventos de movimiento.
+        pos = QCursor.pos()
+        busy = self.slider.isSliderDown() or QApplication.activePopupWidget() is not None or (
+            self.osd.isVisible() and self.osd.geometry().contains(pos))
+        if pos != self.mouse_at or busy:
+            self.mouse_at, self.mouse_idle = pos, 0
+            if not self.osd.isVisible() and self.isActiveWindow():
+                g, h = self.geometry(), self.osd.sizeHint().height()
+                self.osd.setGeometry(g.x(), g.y() + g.height() - h, g.width(), h)
+                self.osd.show()
+        else:
+            self.mouse_idle += 1
+            if self.mouse_idle >= 15:
+                self.osd.hide()
 
     def tick(self):
         state = self.player.get_state()
