@@ -47,6 +47,7 @@ DEFAULTS = {
     "max_file_gb": 4,      # tope por archivo
     "geometry": "",        # tamaño/posición de la ventana (se recuerda)
     "volume": 80,
+    "color": "Rojo",       # color de la app (ver COLORS en app.py)
     "pref_q": "",          # última opción idioma · servidor elegida (se prefiere en los siguientes episodios)
 }
 
@@ -97,7 +98,7 @@ def load_history():
                 continue
             eps = {u: e for u, e in sh["eps"].items() if isinstance(e, dict) and isinstance(e.get("title"), str) and isinstance(e.get("seen"), bool) and isinstance(e.get("ms", 0), int)}
             if eps:
-                out.setdefault(host, {})[show] = {"url": sh["url"], "eps": eps, **{k: sh[k] for k in ("series", "cover") if isinstance(sh.get(k), str)}, **({"ts": sh["ts"]} if isinstance(sh.get("ts"), (int, float)) else {})}
+                out.setdefault(host, {})[show] = {"url": sh["url"], "eps": eps, **{k: sh[k] for k in ("series", "cover") if isinstance(sh.get(k), str)}, **({"ts": sh["ts"]} if isinstance(sh.get("ts"), (int, float)) else {}), **({"aid": sh["aid"]} if type(sh.get("aid")) is int else {})}
     return out
 
 

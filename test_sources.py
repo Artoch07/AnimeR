@@ -1,4 +1,11 @@
 """Autocomprobación sin red: python test_sources.py"""
+# un flujo que solo existe en HLS no se ofrece (la app pasa al siguiente servidor)
+import sources as _S0
+for _proto, _want in (("m3u8_native", []), ("https", [("auto", "https://x/v")])):
+    _ep = {}
+    _S0._yt_fill({}, _ep, {"url": "https://x/v", "protocol": _proto})
+    assert _ep["qualities"] == _want, (_proto, _ep)
+
 # anilist_id: solo nombre exacto (inglés, romaji o sinónimo); un parecido no vale, juntaría temporadas distintas
 from unittest.mock import patch as _patch
 _media = [{"id": 2, "synonyms": ["Frieren S2"], "title": {"romaji": "Sousou no Frieren 2nd Season", "english": "Frieren Season 2"}}]

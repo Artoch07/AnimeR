@@ -28,6 +28,7 @@ zeroweb_player/
 - Dependencias **fijadas** (`requirements.txt`); el `.exe` se publica con su `.sha256`.
 - "Modo efímero" borra historial, resume, índice y los archivos descargados por la app al cerrar. `requests` ignora proxies del entorno.
 - **Saltar intro**: en episodios de animeav1 se consulta a AniSkip (`api.aniskip.com`) cuándo es el opening; solo se le envían el id de MyAnimeList de la serie y el número de episodio. El botón solo aparece si hay tiempos medidos sobre un vídeo de la misma duración.
+- **La pasarela de VLC solo entrega vídeo o subtítulos**: si lo que manda el servidor no empieza como un mp4/mkv/webm/avi/ogv (o un SRT/VTT), se corta. Así una lista HLS o DASH disfrazada no puede hacer que VLC se conecte por su cuenta, por fuera del filtro.
 - **Búsqueda y registro**: si la web tiene buscador (formulario GET) aparece a la derecha; "Recientes" guarda sitio > serie > episodio en `history.json` (marcar visto, eliminar). Texto sin URL busca en Archive.org. En el buscador de la web también se prueban los otros nombres de la serie (romaji/inglés) que da AniList (`graphql.anilist.co`, se le envía el texto buscado): «leveling» encuentra «Ore dake Level Up na Ken». También se le pregunta, una vez por serie, por el nombre de cada serie del historial, para juntar en «Recientes» y en la portada el mismo anime visto con otro nombre o en otra web («Overgeared» = «Tempal»).
 
 ## Descarga y actualizaciones

@@ -171,6 +171,14 @@ class FilterProxy:
                 last = time.monotonic()
 
 
+def _is_media(head, sub):
+    """¿Empieza como lo que pedimos? Una lista HLS/DASH disfrazada haría que VLC se conectase él solo, por fuera del filtro."""
+    if sub:
+        t = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+        return t.startswith(b"WEBVTT") or t[:1].isdigit()
+    return any(head[off:off + len(sig)] == sig for off, sig in S.MAGIC.values())
+
+
 class MediaGateway:
     """VLC solo habla HTTP en claro con 127.0.0.1: este servidor pide el vídeo/subtítulo por él (con S.fetch: allowlist,
     DNS, Referer, redirecciones revalidadas y Range para poder saltar) y se lo reenvía. VLC nunca abre una conexión a
@@ -203,15 +211,29 @@ class MediaGateway:
                 except Exception:  # Blocked, HTTPError (p. ej. 416), red…
                     return self.fail(502)
                 with r:
+                    chunks, head = r.iter_content(1 << 16), b""
+                    if not rng or rng.replace(" ", "").startswith("bytes=0-"):  # es por aquí por donde VLC decide qué es
+                        try:
+                            for c in chunks:
+                                head += c
+                                if len(head) >= 64:
+                                    break
+                        except Exception:
+                            return self.fail(502)
+                        if not _is_media(head, route[2]):
+                            return self.fail(502)
                     self.send_response(r.status_code)
-                    for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                    if not route[2]:  # el tipo que diga el servidor no elige el demuxer de VLC
+                        self.send_header("Content-Type", "application/octet-stream")
+                    for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
                         if h in r.headers:
                             self.send_header(h, r.headers[h])
                     self.send_header("Connection", "close")
                     self.end_headers()
                     if body:
                         try:
-                            for chunk in r.iter_content(1 << 16):
+                            self.wfile.write(head)
+                            for chunk in chunks:
                                 self.wfile.write(chunk)
                         except OSError:  # VLC cerró (saltó a otra posición)
                             pass
@@ -228,12 +250,12 @@ class MediaGateway:
         self.srv.daemon_threads = True
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
-    def register(self, url, referer=None):
+    def register(self, url, referer=None, sub=False):
         """URL ya validada por la app -> URL local para VLC (se conserva el nombre/extensión del archivo)."""
         rid = secrets.token_urlsafe(8)
         if len(self.routes) > 64:
             self.routes.pop(next(iter(self.routes)))
-        self.routes[rid] = (url, referer)
+        self.routes[rid] = (url, referer, sub)
         name = (urlparse(url).path.rsplit("/", 1)[-1] or "media").replace("/", "_")
         return f"http://127.0.0.1:{self.srv.server_address[1]}/m/{self.token}/{rid}/{name}"
 

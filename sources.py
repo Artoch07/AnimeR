@@ -160,7 +160,7 @@ def _yt_fill(st, ep, info):
         if f.get("vcodec") != "none" and f.get("acodec") != "none" and f.get("protocol") in ("https", "http") and h not in seen:
             seen.add(h)
             q.append((f"{h}p" if h else f.get("format_id", "?"), f["url"]))
-    if not q and info.get("url"):
+    if not q and info.get("url") and info.get("protocol", "https") in ("https", "http"):  # un m3u8 no pasa la pasarela: mejor probar otro servidor
         q = [("auto", info["url"])]
     ep["qualities"] = q
     ep["subs"] = [(lang, next((x["url"] for x in v if x.get("ext") in ("vtt", "srt")), None))

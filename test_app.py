@@ -211,6 +211,60 @@ w.vclick.stop()
 check("clic en el vídeo recupera el teclado", QApplication.focusWidget() is w.video)
 w.cur = None
 
+# un título de la web con HTML no se interpreta (cargaría archivos, o \\\\servidor\\x en Windows)
+from PyQt6.QtGui import QPixmap
+pm = QPixmap(777, 555)
+pm.fill()
+pm.save(home + "/canario.png")
+w.cur = {"show": f'<img src="{home}/canario.png">', "title": "Ep 1"}
+w.update_now()
+check("un título con HTML se pinta como texto", w.now.sizeHint().height() < 100)
+w.cur = None
+
+# el ID de AniList sobrevive a reiniciar (también el 0 = no reconocido)
+config.save_history({"a.com": {n: {"url": "u", "aid": i, "eps": {"u": {"title": "t", "seen": False}}} for n, i in (("A", 212888), ("B", 0))}})
+check("el ID de AniList sobrevive a reiniciar", [sh.get("aid") for sh in config.load_history()["a.com"].values()] == [212888, 0])
+
+# siguiente episodio: solo al final, y solo si hay siguiente
+w.eps = eps()
+w.play(1)
+w.loading = False
+w.player.get_state.return_value = vlc.State.Playing
+w.player.get_length.return_value = 1_440_000
+for t, want in ((600_000, False), (1_400_000, True)):
+    w.player.get_time.return_value = t
+    w.skip_tick()
+    check(f"siguiente episodio en t={t // 1000}s: {'visible' if want else 'oculto'}", w.skip.isVisible() == want and (not want or "Siguiente" in w.skip.text()))
+w.skip_click()
+check("el botón pasa al episodio siguiente", w.i == 2)
+w.play(len(w.eps) - 1)
+w.loading = False
+check("en el último episodio no sale", not w.near_end())
+w.player.get_state.return_value = vlc.State.Paused
+w.player.get_length.return_value = 0
+w.player.get_time.return_value = 0
+w.skip.hide()
+w.cur = None
+
+# color: cambia acento y fondos teñidos, y un valor desconocido cae en rojo
+css = A.style("Morado")
+check("el color morado no deja rojo", "#7c3aed" in css and not any("#" + c in css for c in A.COLORS["Rojo"]))
+check("un color desconocido es rojo", A.style("fucsia-nuclear") == A.style("Rojo"))
+
+# ajustes: Aplicar solo se activa con cambios, guarda y no cierra
+got = []
+d = A.SettingsDialog(dict(w.st), w, got.append)
+d.show()
+check("aplicar apagado sin cambios", not d.apply_btn.isEnabled())
+d.auto.toggle()
+check("aplicar encendido al cambiar algo", d.apply_btn.isEnabled())
+d.auto.toggle()
+check("aplicar apagado al deshacer el cambio", not d.apply_btn.isEnabled())
+d.auto.toggle()
+d.apply_btn.click()
+check("aplicar guarda y no cierra", len(got) == 1 and d.isVisible() and not d.apply_btn.isEnabled())
+d.close()
+
 # índice antiguo sin "size"
 lib._save({"k": {"show": "X", "title": "t", "path": str(f), "sha256": "0"}})
 try:

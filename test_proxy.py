@@ -86,10 +86,13 @@ assert px.count >= 5 and all(len(b) == 3 for b in px.blocked)
 import http.client
 
 
+V = b"\x1a\x45\xdf\xa3456789"  # diez bytes que empiezan como un .mkv
+
+
 class Fake:
     def __init__(self, rng):
         self.status_code, self.headers = (206, {"Content-Type": "video/mp4", "Content-Range": "bytes 2-5/10", "Content-Length": "4"}) if rng else (200, {"Content-Type": "video/mp4", "Content-Length": "10"})
-        self.data = b"0123456789"[2:6] if rng else b"0123456789"
+        self.data = V[2:6] if rng else V
 
     def __enter__(self):
         return self
@@ -109,11 +112,11 @@ assert u.path.endswith("/video.mp4") and u.hostname == "127.0.0.1"
 c = http.client.HTTPConnection(u.hostname, u.port)
 c.request("GET", u.path)
 r = c.getresponse()
-assert r.status == 200 and r.read() == b"0123456789" and seen["ref"] == "https://ref/" and seen["url"] == "https://cdn.example/a/video.mp4"
+assert r.status == 200 and r.read() == V and seen["ref"] == "https://ref/" and seen["url"] == "https://cdn.example/a/video.mp4"
 c = http.client.HTTPConnection(u.hostname, u.port)
 c.request("GET", u.path, headers={"Range": "bytes=2-5"})
 r = c.getresponse()
-assert r.status == 206 and r.read() == b"2345" and seen["h"] == {"Range": "bytes=2-5"}
+assert r.status == 206 and r.read() == V[2:6] and seen["h"] == {"Range": "bytes=2-5"}
 for bad in (u.path.replace("/m/", "/x/"), u.path.replace(gw.token, "mala"), "/m/" + gw.token + "/nada/video.mp4"):
     c = http.client.HTTPConnection(u.hostname, u.port)
     c.request("GET", bad)
@@ -121,4 +124,32 @@ for bad in (u.path.replace("/m/", "/x/"), u.path.replace(gw.token, "mala"), "/m/
 c = http.client.HTTPConnection(u.hostname, u.port)
 c.request("POST", u.path)
 assert c.getresponse().status == 501
+# la pasarela solo entrega a VLC vídeo o subtítulos: una lista HLS/DASH le haría conectarse por fuera del filtro
+def _check_gateway():
+    import urllib.error
+    import urllib.request
+    from unittest.mock import MagicMock, patch
+    import proxy
+    gw = proxy.MediaGateway(lambda: {})
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    mp4 = b"\0\0\0\x18ftypisom" + b"x" * 200
+    cases = [(b"#EXTM3U\nhttp://192.168.1.1/a.ts\n", False, None), (b"<?xml version='1.0'?><MPD/>", False, None),
+             (mp4, False, mp4), (b"WEBVTT\n\nhola", True, b"WEBVTT\n\nhola"), (b"1\n00:00 --> 00:01\nhola", True, b"1\n00:00 --> 00:01\nhola"),
+             (b"#EXTM3U\n", True, None)]
+    for body, sub, want in cases:
+        r = MagicMock(status_code=200, headers={"Content-Length": str(len(body))})
+        r.__enter__.return_value = r
+        r.iter_content.side_effect = lambda n, b=body: iter([b[:5], b[5:]])
+        with patch("sources.fetch", return_value=r):
+            try:
+                got = op.open(gw.register("https://x.test/v", sub=sub), timeout=5).read()
+            except urllib.error.HTTPError as e:
+                assert e.code == 502, e.code
+                got = None
+        assert got == want, (body[:30], sub, got)
+    gw.close()
+
+
+_check_gateway()
+
 print("OK")

@@ -41,8 +41,9 @@ class Job(QThread):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, st, parent=None):
+    def __init__(self, st, parent=None, on_apply=lambda new: None):
         super().__init__(parent)
+        self.on_apply = on_apply
         self.setWindowTitle("Ajustes")
         self.proxy = QLineEdit(st["proxy"])
         self.proxy.setToolTip("El filtro de conexiones interno siempre está activo (solo pasan los dominios permitidos).\nAquí puedes encadenarlo con un proxy externo; déjalo vacío si no usas ninguno.")
@@ -72,9 +73,14 @@ class SettingsDialog(QDialog):
         self.fcap.setSuffix(" GB")
         self.fcap.setValue(st["max_file_gb"])
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Aplicar")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         f = QFormLayout(self)
+        self.color = QComboBox()
+        self.color.addItems(list(COLORS))
+        self.color.setCurrentText(st["color"])
+        f.addRow("Color", self.color)
         f.addRow(self.auto)
         f.addRow(self.upd)
         f.addRow(self.eph)
@@ -83,7 +89,7 @@ class SettingsDialog(QDialog):
         f.addRow(head)
         f.addRow(self.dl)
         tip = "1 = solo el episodio actual.\nMás de 1 = el actual y los siguientes."
-        self.lbl_ahead = QLabel("Episodios de golpe  <span style='color:#ff6b79'>(?)</span>")
+        self.lbl_ahead = QLabel(f"Episodios de golpe  <span style='color:#{COLORS.get(st['color'], COLOR)[3]}'>(?)</span>")
         self.lbl_ahead.setToolTip(tip)
         self.ahead.setToolTip(tip)
         f.addRow(self.lbl_ahead, self.ahead)
@@ -110,6 +116,15 @@ class SettingsDialog(QDialog):
         f.addRow(self.adv_btn)
         f.addRow(self.adv)
         f.addRow(bb)
+        self.apply_btn = bb.button(QDialogButtonBox.StandardButton.Ok)
+        self.saved = self.result_settings()
+        for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged,
+                    *(c.toggled for c in (self.auto, self.upd, self.eph, self.dl, self.delep, self.delse))):
+            sig.connect(self.sync_apply)
+        self.sync_apply()
+
+    def sync_apply(self):
+        self.apply_btn.setEnabled(self.result_settings() != self.saved)
 
     def show_adv(self, on):
         self.adv.setVisible(on)
@@ -133,13 +148,27 @@ class SettingsDialog(QDialog):
             # un sufijo como "com" o "ba" permitiría medio internet
             QMessageBox.warning(self, "Dominio no válido", "Usa dominios completos (ej. archive.org), no sufijos públicos:\n" + "\n".join(bad))
             return
-        super().accept()
+        self.saved = self.result_settings()  # aplicar no cierra la ventana
+        self.on_apply(self.saved)
+        self.sync_apply()
 
     def result_settings(self):
-        return {"proxy": self.proxy.text().strip(), "allowlist": self.doms(),
+        return {"color": self.color.currentText(), "proxy": self.proxy.text().strip(), "allowlist": self.doms(),
                 "ephemeral": self.eph.isChecked(), "autoplay": self.auto.isChecked(), "check_updates": self.upd.isChecked(), "dl_enabled": self.dl.isChecked(),
                 "dl_ahead": self.ahead.value(), "del_episode": self.dl.isChecked() and self.delep.isChecked(), "del_series": self.dl.isChecked() and self.delse.isChecked(),
                 "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value()}
+
+
+# color de la app: acento, hover, brillo, texto de ayuda y tres fondos teñidos. STYLE está escrito en rojo y se traduce.
+COLORS = {
+    "Rojo": ("d7263d", "ee3a50", "ff3b4e", "ff6b79", "31191e", "43292f", "5c3b43"),
+    "Morado": ("7c3aed", "9055f5", "9d6bff", "b794ff", "221933", "352647", "4c3a66"),
+    "Azul": ("2563eb", "3b78f6", "4f8cff", "84adff", "172136", "233250", "364b73"),
+    "Verde": ("15803d", "1c9a4b", "2fbf63", "6fda96", "142a1d", "1f3d2b", "305740"),
+    "Rosa": ("db2777", "ea4290", "ff5ca8", "ff8fc3", "341725", "492436", "65374e"),
+    "Dorado": ("a66a10", "be7d1a", "e8a532", "f0bd66", "2e2414", "42341d", "5e4a2a"),
+}
+COLOR = COLORS["Rojo"]
 
 
 STYLE = """
@@ -168,6 +197,7 @@ QComboBox QAbstractItemView{background:#1d171a;border:1px solid #33272c;selectio
 QPushButton{background:#221b1e;border:1px solid #33272c;border-radius:9px;padding:7px 14px}
 QPushButton:hover{background:#2f2429;border-color:#5c3b43}
 QPushButton:pressed{background:#43292f}
+QPushButton:disabled{background:#161113;border-color:#221b1e;color:#5b6070}
 QPushButton#primary{background:#d7263d;border-color:#d7263d;color:white;font-weight:600}
 QPushButton#primary:hover{background:#ee3a50}
 QPushButton#play{background:#d7263d;border-color:#d7263d;color:white;border-radius:18px}
@@ -219,10 +249,13 @@ QMessageBox QLabel{color:#e8e8ec}
 """
 
 
-def style():
+def style(color="Rojo"):
     """Tema con las flechas de los selectores numéricos y desplegables (imágenes de assets/)."""
     assets = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets").replace("\\", "/")
-    return STYLE.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
+    global COLOR
+    COLOR = COLORS.get(color, COLORS["Rojo"])
+    css = re.sub("#(" + "|".join(COLORS["Rojo"]) + ")", lambda m: "#" + COLOR[COLORS["Rojo"].index(m[1])], STYLE)
+    return css.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
 
 
 class VideoFrame(QFrame):
@@ -405,7 +438,7 @@ class DownloadDialog(QDialog):
             txt += f"\nEstimado ≈ {est / 2**30:.1f} GB (según el tamaño medio de lo ya descargado)"
             warn = used + est > cap
         if warn:
-            txt += f"\n⚠ Superarías el límite total: al llegar al tope las descargas se detienen (puedes subirlo en Ajustes)"
+            txt += f"\nAtención: superarías el límite total: al llegar al tope las descargas se detienen (puedes subirlo en Ajustes)"
         self.info.setText(txt)
         self.info.setStyleSheet("color:#c0392b" if warn else "")
 
@@ -441,7 +474,7 @@ class Player(QMainWindow):
         self.bar = QWidget()
         bl = QHBoxLayout(self.bar)
         bl.setContentsMargins(0, 0, 0, 0)
-        brand = self._btn(" AnimeR", self.go_home, "Inicio: tus series (vuelve a pulsar para volver al vídeo)", "brand")
+        self.brand = brand = self._btn(" AnimeR", self.go_home, "Inicio: tus series (vuelve a pulsar para volver al vídeo)", "brand")
         brand.setIcon(QIcon(self.avatar()))
         brand.setIconSize(QSize(32, 32))
         brand.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -464,6 +497,7 @@ class Player(QMainWindow):
         self.video.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.now = QLabel("Pega una dirección arriba para empezar")
         self.now.setObjectName("now")
+        self.now.setTextFormat(Qt.TextFormat.PlainText)  # lleva títulos que vienen de la web: nunca como HTML
         self.now.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.list = QListWidget()
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -662,9 +696,10 @@ class Player(QMainWindow):
         self.skip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.skip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.skip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip.clicked.connect(self.skip_intro)
+        self.skip.clicked.connect(self.skip_click)
         self.status = self.statusBar()
         self.dl_label = QLabel()
+        self.dl_label.setTextFormat(Qt.TextFormat.PlainText)
         self.sec_label = QLabel()
         self.status.addPermanentWidget(self.dl_label)
         shield = QLabel()
@@ -713,7 +748,7 @@ class Player(QMainWindow):
         p.setClipPath(clip)
         p.drawPixmap(QRect(0, 0, 96, 96), src, QRect(src.width() // 6, 0, src.width() * 2 // 3, src.width() * 2 // 3))
         p.setClipping(False)
-        p.setPen(QPen(QColor("#d7263d"), 4))
+        p.setPen(QPen(QColor("#" + COLOR[0]), 4))
         p.drawEllipse(2, 2, 92, 92)
         p.end()
         return out
@@ -885,7 +920,7 @@ class Player(QMainWindow):
         for _, sub in ep["subs"]:
             try:
                 S.check_url(sub, self.st["allowlist"])
-                media.slaves_add(vlc.MediaSlaveType.subtitle, 4, self.gw.register(sub))
+                media.slaves_add(vlc.MediaSlaveType.subtitle, 4, self.gw.register(sub, sub=True))
             except S.Blocked:
                 pass
         self.player.set_media(media)
@@ -931,13 +966,30 @@ class Player(QMainWindow):
                 and self.player.get_state() in (vlc.State.Playing, vlc.State.Paused)):
             t = self.player.get_time() / 1000
             show = op[0] - 2 <= t < min(op[0] + 10, op[1] - 1)
-        if not show:
+        nxt = not show and self.near_end()
+        if not (show or nxt):
             return self.skip.hide()
+        self.skip.setText("Siguiente episodio  »" if nxt else "Saltar intro  »")
         sz = self.skip.sizeHint()
         bottom = 90 if self.isFullScreen() else 24  # en pantalla completa, por encima de la barra de tiempo
         self.skip.resize(sz)
         self.skip.move(self.video.mapToGlobal(QPoint(self.video.width() - sz.width() - 28, self.video.height() - sz.height() - bottom)))
         self.skip.show()
+
+    def near_end(self):
+        """Últimos 75 s de un episodio que tiene siguiente."""
+        if (self.loading or not self.isActiveWindow() or self.isMinimized() or self.stage.currentWidget() is not self.video
+                or not self.on_list() or self.i + 1 >= len(self.eps) or self.player.get_state() not in (vlc.State.Playing, vlc.State.Paused)):
+            return False
+        n = self.player.get_length()
+        return n > 300_000 and n - 75_000 <= self.player.get_time() < n
+
+    def skip_click(self):
+        if self.near_end():
+            self.set_seen(self.cur, True)
+            self.cur_seen = self.go = True
+            return self.step(1)
+        self.skip_intro()
 
     def skip_intro(self):
         op = (self.cur or {}).get("op")
@@ -992,7 +1044,7 @@ class Player(QMainWindow):
             it.setData(Qt.ItemDataRole.UserRole, (host, show))
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             it.setSizeHint(QSize(172, 302))  # sin esto Qt corta el «Episodio N» cuando el título ocupa dos líneas
-            it.setToolTip(show_name)
+            it.setToolTip(f"<p>{html.escape(show_name)}</p>")  # los tooltips interpretan HTML
             self.home.addItem(it)
             if not cover and url not in self.cover_asked:  # historial de versiones anteriores, sin portada
                 self.cover_asked.add(url)
@@ -1009,7 +1061,7 @@ class Player(QMainWindow):
         p, h = QPainter(pm), max(pm.height() // 42, 4)
         w, hh = int(pm.width() / pm.devicePixelRatio()), int(pm.height() / pm.devicePixelRatio())
         p.fillRect(0, hh - h, w, h, QColor(0, 0, 0, 160))
-        p.fillRect(0, hh - h, int(w * done), h, QColor("#ff3b4e"))
+        p.fillRect(0, hh - h, int(w * done), h, QColor("#" + COLOR[2]))
         p.end()
         return QIcon(pm)
 
@@ -1080,7 +1132,7 @@ class Player(QMainWindow):
         for n, e in enumerate(self.eps):
             done, dl = (self._entry(e) or {}).get("seen"), lib.get(e)
             seen += bool(done)
-            it = QListWidgetItem(f"{n + 1:02}    {e['title']}" + ("      ⬇" if dl else "") + ("      ✓ visto" if done else ""))
+            it = QListWidgetItem(f"{n + 1:02}    {e['title']}" + ("      · descargado" if dl else "") + ("      · visto" if done else ""))
             if done:
                 it.setForeground(QColor("#7d8494"))
             if e.get("open") and e.get("cover"):
@@ -1341,7 +1393,7 @@ class Player(QMainWindow):
         self.dl_busy = False
         if msg.startswith("Limit: "):  # se superaría el límite por archivo / total: avisar y ofrecer subirlo
             kind, need, text = msg[7:].split("|", 2)
-            if QMessageBox.question(self, "Límite de descargas", f"«{self.dl_cur['title']}»: {text}.\n\n¿Subir el límite a {need} GB y reintentar?") \
+            if QMessageBox.question(self, "Límite de descargas", f"<p>«{html.escape(self.dl_cur['title'])}»: {html.escape(text)}.</p><p>¿Subir el límite a {need} GB y reintentar?</p>") \
                     == QMessageBox.StandardButton.Yes:
                 self.st["max_file_gb" if kind == "file" else "max_total_gb"] = int(need)
                 config.save_settings(self.st)
@@ -1403,8 +1455,8 @@ class Player(QMainWindow):
                 ei.setData(0, Qt.ItemDataRole.UserRole, (show, k))
             si.setExpanded(True)
         if not shows:
-            self.placeholder(self.dltree, "Aún no hay episodios descargados.\nBotón ⬇ junto al reproductor.")
-        self.dlhead.setText(f"📁 {config.DOWNLOADS}\n{sum(e.get('size', 0) for e in ents.values()) / 2**30:.1f} GB de {self.st['max_total_gb']} GB · {len(ents)} episodios")
+            self.placeholder(self.dltree, "Aún no hay episodios descargados.\nUsa el botón de descarga, junto al reproductor.")
+        self.dlhead.setText(f"{config.DOWNLOADS}\n{sum(e.get('size', 0) for e in ents.values()) / 2**30:.1f} GB de {self.st['max_total_gb']} GB · {len(ents)} episodios")
 
     def dl_open(self, it):
         d = it.data(0, Qt.ItemDataRole.UserRole)
@@ -1596,6 +1648,9 @@ class Player(QMainWindow):
             self.go = True
             self.step(1)
             return
+        if state == vlc.State.Error and not self.loading and self.cur is not None and self.cur is not getattr(self, "failed_ep", None):
+            self.failed_ep = self.cur
+            self.status.showMessage("Este servidor no se pudo reproducir: prueba otra opción en Calidad", 15000)
         if not self.slider.isSliderDown():
             self.slider.setValue(int(max(self.player.get_position(), 0) * 1000))
         t, n = max(self.player.get_time(), 0) // 1000, max(self.player.get_length(), 0) // 1000
@@ -1604,13 +1659,13 @@ class Player(QMainWindow):
         self.ticks += 1
         if self.dl_busy and self.dl_info:
             n, size = self.dl_info
-            self.dl_label.setText(f"⬇ {self.dl_cur['title']} {n * 100 // size}%" if size else f"⬇ {self.dl_cur['title']} {n >> 20} MB")
+            self.dl_label.setText(f"Descargando {self.dl_cur['title']} {n * 100 // size}%" if size else f"Descargando {self.dl_cur['title']} {n >> 20} MB")
             self.dl_label.setText(self.dl_label.text() + (f" (+{len(self.dlq)})" if self.dlq else ""))
         elif not self.dl_busy:
             self.dl_label.clear()
         n = self.proxy.count
         self.sec_label.setText(f"{n} bloqueadas" if n else "")
-        self.sec_label.setToolTip("Conexiones bloqueadas por el proxy de filtrado:\n" + ("\n".join(f"{t}  {tg}  — {w}" for t, tg, w in list(self.proxy.blocked)[-12:]) or "ninguna"))
+        self.sec_label.setToolTip("Conexiones bloqueadas por el proxy de filtrado:\n" + ("\n".join(f"{t}  {tg}  — {w}" for t, tg, w in list(self.proxy.blocked)[-12:]).replace("<", "‹") or "ninguna"))
         if self.ticks % 10 == 0:
             self.trash_try()
         if self.ticks % 10 == 0 and state == vlc.State.Playing:
@@ -1670,12 +1725,16 @@ class Player(QMainWindow):
         QApplication.quit()
 
     def settings(self):
-        d = SettingsDialog(self.st, self)
-        if d.exec():
-            self.st = {**self.st, **d.result_settings()}
-            config.save_settings(self.st)
-            self.fill_dl()
-            self.status.showMessage("Ajustes guardados", 3000)
+        SettingsDialog(self.st, self, self.apply_settings).exec()
+
+    def apply_settings(self, new):
+        self.st = {**self.st, **new}
+        config.save_settings(self.st)
+        QApplication.instance().setStyleSheet(style(self.st["color"]))
+        self.brand.setIcon(QIcon(self.avatar()))
+        self.fill_home()
+        self.fill_dl()
+        self.status.showMessage("Ajustes guardados", 3000)
 
     def closeEvent(self, e):
         self.st.update(geometry=bytes(self.saveGeometry().toBase64()).decode(), volume=self.vol.value())
@@ -1710,7 +1769,7 @@ if __name__ == "__main__":
         app.setFont(QFont("Segoe UI", 10))
     elif sys.platform == "darwin":
         os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"  # una app de macOS no hereda el PATH de la terminal (ffprobe)
-    app.setStyleSheet(style())
+    app.setStyleSheet(style(config.load_settings()["color"]))
     w = Player()
     w.show()
     sys.exit(app.exec())
