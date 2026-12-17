@@ -81,6 +81,16 @@ class SettingsDialog(QDialog):
         self.color.addItems(list(COLORS))
         self.color.setCurrentText(st["color"])
         f.addRow("Color", self.color)
+        self.subsize = QComboBox()
+        for name, pct in (("Normales", 100), ("Grandes", 135), ("Muy grandes", 175)):
+            self.subsize.addItem(name, pct)
+        self.subsize.setCurrentIndex(max(self.subsize.findData(st["sub_scale"]), 0))
+        self.subsize.setToolTip("Solo los subtítulos aparte, no los grabados en el vídeo. Se aplica al volver a abrir AnimeR.")
+        self.subsize.setAccessibleName("Tamaño de los subtítulos")
+        f.addRow("Subtítulos", self.subsize)
+        self.voices = QCheckBox("Voces más claras (menos graves)")
+        self.voices.setChecked(st["clear_voices"])
+        f.addRow(self.voices)
         f.addRow(self.auto)
         f.addRow(self.upd)
         f.addRow(self.eph)
@@ -115,10 +125,15 @@ class SettingsDialog(QDialog):
         self.adv_btn.toggled.connect(self.show_adv)
         f.addRow(self.adv_btn)
         f.addRow(self.adv)
+        if hasattr(parent, "show_keys"):
+            keys = QPushButton("Atajos de teclado (F1)")
+            keys.setAutoDefault(False)
+            keys.clicked.connect(lambda: parent.show_keys())
+            f.addRow(keys)
         f.addRow(bb)
         self.apply_btn = bb.button(QDialogButtonBox.StandardButton.Ok)
         self.saved = self.result_settings()
-        for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged,
+        for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged, self.subsize.currentIndexChanged, self.voices.toggled,
                     *(c.toggled for c in (self.auto, self.upd, self.eph, self.dl, self.delep, self.delse))):
             sig.connect(self.sync_apply)
         self.sync_apply()
@@ -156,7 +171,8 @@ class SettingsDialog(QDialog):
         return {"color": self.color.currentText(), "proxy": self.proxy.text().strip(), "allowlist": self.doms(),
                 "ephemeral": self.eph.isChecked(), "autoplay": self.auto.isChecked(), "check_updates": self.upd.isChecked(), "dl_enabled": self.dl.isChecked(),
                 "dl_ahead": self.ahead.value(), "del_episode": self.dl.isChecked() and self.delep.isChecked(), "del_series": self.dl.isChecked() and self.delse.isChecked(),
-                "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value()}
+                "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value(),
+                "sub_scale": self.subsize.currentData(), "clear_voices": self.voices.isChecked()}
 
 
 # color de la app: acento, hover, brillo, texto de ayuda y tres fondos teñidos. STYLE está escrito en rojo y se traduce.
@@ -452,6 +468,9 @@ class Player(QMainWindow):
         self.st = config.load_settings()
         self.eps, self.i, self.source = [], -1, ""
         self.token = 0          # descarta respuestas de red obsoletas
+        self.loads = 0          # ídem para listas: solo vale la última carga o búsqueda pedida
+        self.airing = {}        # id de AniList -> episodios ya emitidos (solo series en emisión)
+        self.airing_asked = set()
         self.pending_seek = 0   # ms a saltar cuando el vídeo arranque
         self.subs_ready = False
         self.jobs = set()
@@ -460,6 +479,7 @@ class Player(QMainWindow):
         self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
         self.want_next, self.cover_asked, self.aid_asked = False, set(), set()
         self.loading = False  # hay un episodio resolviéndose: VLC aún informa del estado del anterior
+        self.was_max = False  # para volver de pantalla completa como estabas
         self.go = False  # True = arrancar solo (siguiente episodio / cambio de calidad); si no, espera al botón ⏯
         self.inst = None
         self.player = None
@@ -659,6 +679,8 @@ class Player(QMainWindow):
         self.home.setWordWrap(True)
         self.home.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.home.itemClicked.connect(self.home_open)
+        self.home.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.home.customContextMenuRequested.connect(self.home_menu)
         self.stage = QStackedWidget()  # portada «Continuar viendo» hasta que se reproduce algo
         self.stage.addWidget(self.home)
         self.stage.addWidget(self.video)
@@ -708,12 +730,25 @@ class Player(QMainWindow):
         self.status.addPermanentWidget(self.sec_label)
 
         # --- Atajos ---
-        for key, fn in (("Space", self.toggle), ("Right", lambda: self.seek(10000)), ("Left", lambda: self.seek(-10000)),
-                        ("N", lambda: self.step(1)), ("P", lambda: self.step(-1)), ("F", self.fullscreen),
-                        ("Esc", lambda: self.isFullScreen() and self.fullscreen()),
-                        ("Up", lambda: self.vol.setValue(self.vol.value() + 5)), ("Down", lambda: self.vol.setValue(self.vol.value() - 5)),
-                        ("M", lambda: self.player.audio_toggle_mute()), ("G", self.goto_ep), ("I", self.skip_intro)):
-            QShortcut(QKeySequence(key), self, activated=fn)
+        self.keys = (("Space", "Espacio", "Reproducir / pausa", self.toggle),
+                     ("Right", "→", "Adelantar 10 s", lambda: self.seek(10000)), ("Left", "←", "Retroceder 10 s", lambda: self.seek(-10000)),
+                     ("N", "N", "Episodio siguiente", lambda: self.step(1)), ("P", "P", "Episodio anterior", lambda: self.step(-1)),
+                     ("G", "G", "Ir a un episodio", self.goto_ep), ("I", "I", "Saltar la intro", self.skip_intro),
+                     ("Up", "↑", "Subir el volumen", lambda: self.vol.setValue(self.vol.value() + 5)),
+                     ("Down", "↓", "Bajar el volumen", lambda: self.vol.setValue(self.vol.value() - 5)),
+                     ("M", "M", "Silencio", lambda: self.player.audio_toggle_mute()),
+                     ("V", "V", "Cambiar de subtítulos", self.next_subs),
+                     ("+", "+", "Más velocidad", lambda: self.step_speed(1)), ("-", "-", "Menos velocidad", lambda: self.step_speed(-1)),
+                     ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir de pantalla completa o del buscador", self.escape),
+                     ("Ctrl+L", "Ctrl + L", "Escribir en el buscador", self.focus_search), ("F1", "F1", "Ver estos atajos", self.show_keys))
+        for seq, _, _, fn in self.keys:
+            QShortcut(QKeySequence(seq), self, activated=fn)
+
+        for w_, name in ((self.url, "Buscar un anime o pegar una dirección"), (self.sbox, "Buscar en esta web"), (self.video, "Vídeo"),
+                         (self.slider, "Posición del vídeo"), (self.vol, "Volumen"), (self.speed, "Velocidad"), (self.quality, "Calidad"),
+                         (self.subs, "Subtítulos"), (self.home, "Seguir viendo"), (self.list, "Episodios"), (self.tree, "Recientes"),
+                         (self.dltree, "Descargas"), (self.bmtree, "Marcadores")):
+            w_.setAccessibleName(name)
 
         self.timer = QTimer(self, interval=500, timeout=self.tick)
         self.fs_timer = QTimer(self, interval=100, timeout=self.fs_tick)
@@ -771,6 +806,37 @@ class Player(QMainWindow):
         else:
             self.update_now()
 
+    def escape(self):
+        if self.url.hasFocus() or self.sbox.hasFocus():
+            return self.setFocus()  # vuelven a funcionar las teclas de una letra
+        if self.isFullScreen():
+            self.fullscreen()
+
+    def focus_search(self):
+        if self.isFullScreen():
+            self.fullscreen()
+        self.url.setFocus()
+        self.url.selectAll()
+
+    def step_speed(self, d):
+        i = max(0, min(self.speed.currentIndex() + d, self.speed.count() - 1))
+        self.speed.setCurrentIndex(i)
+        self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[i])
+        self.status.showMessage(f"Velocidad {self.speed.currentText()}", 2000)
+
+    def next_subs(self):
+        if not self.subs.isEnabled():
+            return self.status.showMessage("Este episodio no trae subtítulos aparte", 3000)
+        self.subs.setCurrentIndex((max(self.subs.currentIndex(), 0) + 1) % self.subs.count())  # sin elegir = el primero
+        self.player.video_set_spu(self.subs.currentData() if self.subs.currentData() is not None else -1)
+        self.status.showMessage(f"Subtítulos: {self.subs.currentText()}", 3000)
+
+    def keys_text(self):
+        return "\n".join(f"{shown}\t{what}" for _, shown, what, _ in self.keys)
+
+    def show_keys(self):
+        QMessageBox.information(self, "Atajos de teclado", self.keys_text())
+
     def toggle_side(self):
         show = self.side_on = not self.side.isVisible()
         self.side.setVisible(show)
@@ -788,6 +854,10 @@ class Player(QMainWindow):
             b.setIcon(ico(icon))
             b.setIconSize(QSize(20, 20))
         b.setToolTip(tip)
+        key = re.search(r"\s*\(([^()]+)\)$", tip)  # «Episodio anterior (P)»: el nombre sin la tecla, la tecla aparte
+        b.setAccessibleName(text.strip() or (tip[:key.start()] if key else tip))
+        if key:
+            b.setAccessibleDescription(f"Tecla: {key[1]}")
         if name:
             b.setObjectName(name)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -796,10 +866,7 @@ class Player(QMainWindow):
 
     # --- VLC ---
     def init_vlc(self):
-        # Búfer solo en RAM (VLC no escribe caché de red a disco); sin red de metadatos ni biblioteca.
-        args = ["--no-video-title-show", "--no-snapshot-preview", "--no-metadata-network-access",
-                "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
-        self.inst = vlc.Instance(*args)
+        self.inst = vlc.Instance(*self.vlc_args())
         ver = re.match(r"(\d+)\.(\d+)\.(\d+)", vlc.libvlc_get_version().decode())
         if ver and tuple(map(int, ver.groups())) < (3, 0, 21):  # versiones anteriores tienen fallos de decodificadores conocidos
             self.status.showMessage(f"VLC {ver.group()} es antiguo y tiene fallos de seguridad conocidos: actualízalo", 20000)
@@ -807,6 +874,7 @@ class Player(QMainWindow):
         self.player.audio_set_volume(self.vol.value())
         self.player.video_set_mouse_input(False)  # los clics llegan a la ventana (pausa / pantalla completa), no a VLC
         self.player.video_set_key_input(False)
+        self.apply_voices()
         wid = int(self.video.winId())
         {"win32": self.player.set_hwnd, "darwin": self.player.set_nsobject}.get(sys.platform, self.player.set_xwindow)(wid)
 
@@ -824,7 +892,14 @@ class Player(QMainWindow):
         if text:
             self.source = text
             self.status.showMessage("Cargando metadatos…")
-            self.run(S.load, self.loaded, self.st, text)
+            self.fetch_list(S.load, self.st, text)
+
+    def fetch_list(self, fn, *args):
+        """Carga o búsqueda: si mientras tanto se pide otra, la respuesta vieja (o su error) se descarta."""
+        self.loads += 1
+        n = self.loads
+        self.run(fn, lambda eps: n == self.loads and self.loaded(eps), *args,
+                 bad=lambda m: n == self.loads and self.status.showMessage(m, 10000))
 
     def loaded(self, eps):
         self.eps = eps
@@ -881,6 +956,9 @@ class Player(QMainWindow):
         def next_server(msg, t=self.token):  # como ani-cli: si un servidor falla se prueban todos los demás antes de rendirse
             if t != self.token:
                 return
+            if not self.on_list():  # se buscó otra cosa mientras tanto: el índice ya apunta a otro episodio
+                self.loading = False
+                return self.status.showMessage(msg, 10000)
             qs, k = new.get("qualities") or [], new.get("qsel", qidx)
             bad = {**failed, k: msg}
             nxt = next((n for n in range(len(qs)) if n not in bad), None)
@@ -938,6 +1016,26 @@ class Player(QMainWindow):
         self.update_now()
         self.status.showMessage("Reproduciendo" if go else "Cargado, listo para reproducir", 4000)
 
+    def apply_voices(self):
+        """Ecualizador para entender mejor los diálogos. Se puede poner y quitar sobre la marcha."""
+        eq = None
+        if self.st["clear_voices"]:
+            eq = vlc.libvlc_audio_equalizer_new()
+            vlc.libvlc_audio_equalizer_set_preamp(eq, 8.0)
+            for i in range(vlc.libvlc_audio_equalizer_get_band_count()):
+                f = vlc.libvlc_audio_equalizer_get_band_frequency(i)
+                vlc.libvlc_audio_equalizer_set_amp_at_index(eq, -8.0 if f < 200 else 5.0 if 900 <= f <= 4000 else 0.0, i)
+        self.player.set_equalizer(eq)
+        if eq:
+            vlc.libvlc_audio_equalizer_release(eq)  # VLC se queda con una copia
+
+    def vlc_args(self):
+        # Búfer solo en RAM (VLC no escribe caché de red a disco); sin red de metadatos ni biblioteca.
+        args = ["--no-video-title-show", "--no-snapshot-preview", "--no-metadata-network-access",
+                "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
+        # el tamaño de los subtítulos solo lo respeta si se le da al arrancar (comprobado: por vídeo no hace nada)
+        return args + ([f"--sub-text-scale={self.st['sub_scale']}"] if self.st["sub_scale"] != 100 else [])
+
     def pick_quality(self, q):
         """Cambia de idioma/servidor y lo recuerda para los siguientes episodios."""
         if not self.on_list():
@@ -961,7 +1059,7 @@ class Player(QMainWindow):
 
     # --- Saltar intro ---
     def skip_tick(self):
-        op, show = (self.cur or {}).get("op"), False
+        op, show = self.skippable(), False
         if (op and not self.loading and self.stage.currentWidget() is self.video and self.isActiveWindow() and not self.isMinimized()
                 and self.player.get_state() in (vlc.State.Playing, vlc.State.Paused)):
             t = self.player.get_time() / 1000
@@ -969,20 +1067,32 @@ class Player(QMainWindow):
         nxt = not show and self.near_end()
         if not (show or nxt):
             return self.skip.hide()
-        self.skip.setText("Siguiente episodio  »" if nxt else "Saltar intro  »")
+        recap = op is not None and op == (self.cur or {}).get("recap")
+        self.skip.setText("Siguiente episodio  »" if nxt else "Saltar resumen  »" if recap else "Saltar intro  »")
+        self.skip.setAccessibleName(self.skip.text().rstrip(" »"))
         sz = self.skip.sizeHint()
         bottom = 90 if self.isFullScreen() else 24  # en pantalla completa, por encima de la barra de tiempo
         self.skip.resize(sz)
         self.skip.move(self.video.mapToGlobal(QPoint(self.video.width() - sz.width() - 28, self.video.height() - sz.height() - bottom)))
         self.skip.show()
 
+    def skippable(self):
+        """El tramo que se puede saltar ahora: el resumen si estamos en él; si no, el opening."""
+        ep = self.cur or {}
+        r = ep.get("recap")
+        if r and r[0] - 2 <= self.player.get_time() / 1000 < r[1] - 1:
+            return r
+        return ep.get("op")
+
     def near_end(self):
-        """Últimos 75 s de un episodio que tiene siguiente."""
+        """Créditos finales (o los últimos 75 s si no se sabe dónde empiezan) de un episodio que tiene siguiente."""
         if (self.loading or not self.isActiveWindow() or self.isMinimized() or self.stage.currentWidget() is not self.video
                 or not self.on_list() or self.i + 1 >= len(self.eps) or self.player.get_state() not in (vlc.State.Playing, vlc.State.Paused)):
             return False
         n = self.player.get_length()
-        return n > 300_000 and n - 75_000 <= self.player.get_time() < n
+        ed = (self.cur or {}).get("ed")
+        start = ed[0] * 1000 if ed and ed[0] * 1000 > n / 2 else n - 75_000
+        return n > 300_000 and start <= self.player.get_time() < n
 
     def skip_click(self):
         if self.near_end():
@@ -992,7 +1102,7 @@ class Player(QMainWindow):
         self.skip_intro()
 
     def skip_intro(self):
-        op = (self.cur or {}).get("op")
+        op = self.skippable()
         if op and op[0] - 5 <= self.player.get_time() / 1000 < op[1]:  # solo cerca del opening: antes puede haber historia
             self.player.set_time(int(op[1] * 1000))
         else:
@@ -1004,8 +1114,8 @@ class Player(QMainWindow):
         ep, n = self.cur, self.player.get_length() / 1000
         if ep is None or self.loading or n <= 0 or abs(ep.get("op_len", -99) - n) < 2:
             return
-        ep["op_len"], ep["op"] = n, None
-        self.run(S.op_times, lambda op, ep=ep: ep.update(op=op), self.st, lib.key(ep), n, bad=lambda m: None)
+        ep.update(op_len=n, op=None, ed=None, recap=None)
+        self.run(S.op_times, lambda found, ep=ep: ep.update(found or {}), self.st, lib.key(ep), n, bad=lambda m: None)
 
     # --- Continuar viendo ---
     @staticmethod
@@ -1035,16 +1145,23 @@ class Player(QMainWindow):
                 if "aid" not in sh and name not in self.aid_asked:
                     self.aid_asked.add(name)
                     self.run(S.anilist_id, lambda i, sh=sh: self.got_aid(sh, i), self.st, name, bad=lambda m: None)
+        ids = {sh["aid"] for g in groups[:12] for _, _, sh in g if sh.get("aid")} - self.airing_asked
+        if ids:  # una sola petición para todas, una vez por sesión
+            self.airing_asked |= ids
+            self.run(S.aired, self.got_airing, self.st, sorted(ids), bad=lambda m: None)
         for g in groups[:12]:
             host, show, sh = g[0]
             url = self.series_of(sh)
             cover, show_name = sh.get("cover") or "", re.sub(r"\s+Episodio\s+\d+.*$", "", show)  # nombres guardados por versiones anteriores
             n = re.search(r"(\d+)/?$", sh["url"])
-            it = QListWidgetItem(self.with_progress(self.icon(cover, blank=True), sh["eps"].get(sh["url"], {})), show_name + (f"\nEpisodio {n[1]}" if n else ""))
+            new = self.new_episodes(g)
+            icon = self.with_progress(self.icon(cover, blank=True), sh["eps"].get(sh["url"], {}))
+            it = QListWidgetItem(self.with_badge(icon, new) if new else icon, show_name + (f"\nEpisodio {n[1]}" if n else ""))
             it.setData(Qt.ItemDataRole.UserRole, (host, show))
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             it.setSizeHint(QSize(172, 302))  # sin esto Qt corta el «Episodio N» cuando el título ocupa dos líneas
-            it.setToolTip(f"<p>{html.escape(show_name)}</p>")  # los tooltips interpretan HTML
+            extra = f"<br>{new} sin ver ya emitido{'s' if new > 1 else ''}" if new else ""
+            it.setToolTip(f"<p>{html.escape(show_name)}{extra}</p>")  # los tooltips interpretan HTML
             self.home.addItem(it)
             if not cover and url not in self.cover_asked:  # historial de versiones anteriores, sin portada
                 self.cover_asked.add(url)
@@ -1064,6 +1181,34 @@ class Player(QMainWindow):
         p.fillRect(0, hh - h, int(w * done), h, QColor("#" + COLOR[2]))
         p.end()
         return QIcon(pm)
+
+    def new_episodes(self, group):
+        """Cuántos episodios emitidos quedan por delante del último visto, en series que aún están en emisión."""
+        aired = next((self.airing[sh["aid"]] for _, _, sh in group if sh.get("aid") in self.airing), 0)
+        seen = [int(n[1]) for _, _, sh in group for url, e in sh["eps"].items() if e.get("seen") and (n := re.search(r"(\d+)/?$", url))]
+        return max(aired - max(seen), 0) if aired and seen else 0
+
+    @staticmethod
+    def with_badge(icon, n):
+        pm = icon.pixmap(QSize(150, 212))
+        w = pm.width() / pm.devicePixelRatio()
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        text = f"+{n} nuevo{'s' if n > 1 else ''}"
+        box = QRect(int(w) - p.fontMetrics().horizontalAdvance(text) - 20, 6, p.fontMetrics().horizontalAdvance(text) + 14, 20)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#" + COLOR[0]))
+        p.drawRoundedRect(box, 10, 10)
+        p.setPen(QColor("white"))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        p.end()
+        return QIcon(pm)
+
+    def got_airing(self, aired):
+        if aired:
+            self.airing.update(aired)
+            self.fill_home()
 
     def got_aid(self, sh, aid):
         for shows in self.hist.values():  # el mismo nombre en otra web se pregunta una sola vez
@@ -1088,11 +1233,32 @@ class Player(QMainWindow):
             self.url.setText(self.series_of(sh))
             self.load()
 
+    def home_menu(self, pos):
+        it = self.home.itemAt(pos)
+        d = it and it.data(Qt.ItemDataRole.UserRole)
+        sh = self.hist.get(d[0], {}).get(d[1]) if d else None
+        if not sh:
+            return
+        m = QMenu(self)
+        m.addAction("Seguir viendo", lambda _=False: self.home_open(it))
+        if sh.get("series"):
+            self.bm_submenu(m, re.sub(r"\s+Episodio\s+\d+.*$", "", d[1]), sh["series"], sh.get("cover", ""))
+        m.addAction("Quitar de la portada (borra su historial)", lambda _=False: self.forget_show(d))
+        m.exec(self.home.viewport().mapToGlobal(pos))
+
+    def forget_show(self, key):
+        """Borra la serie del historial, con sus repetidos de otras webs (si no, reaparecería con el otro nombre)."""
+        for host, show, _ in next((g for g in self.groups() if any(r[:2] == key for r in g)), []):
+            self.hist.get(host, {}).pop(show, None)
+        for host in [h for h, shows in self.hist.items() if not shows]:
+            del self.hist[host]
+        self.save_hist()
+
     # --- Búsqueda y registro (sitio > serie > episodio) ---
     def do_search(self):
         if self.search and self.sbox.text().strip():
             self.status.showMessage("Buscando…")
-            self.run(S.search, self.loaded, self.st, *self.search, self.sbox.text().strip())
+            self.fetch_list(S.search, self.st, *self.search, self.sbox.text().strip())
 
     def _entry(self, ep):
         if not ep.get("html"):
@@ -1463,6 +1629,7 @@ class Player(QMainWindow):
         items = sorted(((k, e) for k, e in lib.entries().items() if e["show"] == d[0]), key=lambda x: S.natural_key(x[1]["title"]))
         self.eps = [{"title": e["title"], "show": e["show"], "key": k, "qualities": None, "subs": []} for k, e in items]
         self.search = None
+        self.loads += 1
         self.sbox.hide()
         self.fill_list()
         self.go = False
@@ -1582,6 +1749,8 @@ class Player(QMainWindow):
 
     def fullscreen(self):
         on = not self.isFullScreen()
+        if on:
+            self.was_max = self.isMaximized()
         for w in (self.bar, self.ctrl, self.status, self.now):
             w.setVisible(not on)
         self.side.setVisible(not on and self.side_on)
@@ -1597,7 +1766,7 @@ class Player(QMainWindow):
         if not on:
             self.ctrl.setVisible(self.stage.currentWidget() is self.video)
         self.video.setStyleSheet(f"background:#000;border-radius:{0 if on else 10}px")
-        self.showFullScreen() if on else self.showNormal()
+        self.showFullScreen() if on else self.showMaximized() if self.was_max else self.showNormal()
         self.mouse_at, self.mouse_idle = QCursor.pos(), 0
         self.fs_timer.start() if on else self.fs_timer.stop()
 
@@ -1730,6 +1899,7 @@ class Player(QMainWindow):
     def apply_settings(self, new):
         self.st = {**self.st, **new}
         config.save_settings(self.st)
+        self.apply_voices()
         QApplication.instance().setStyleSheet(style(self.st["color"]))
         self.brand.setIcon(QIcon(self.avatar()))
         self.fill_home()
@@ -1759,6 +1929,25 @@ class Player(QMainWindow):
         super().closeEvent(e)
 
 
+def self_check():
+    """`AnimeR --comprobar`: ¿está entero lo que se ha empaquetado? Sin mostrar ventana; 0 = bien. Lo exige release.bat."""
+    try:
+        from PyQt6.QtGui import QImageReader
+        import socks, ssl  # noqa: F401,E401  (proxy SOCKS y HTTPS)
+        from yt_dlp import YoutubeDL
+        with YoutubeDL({"quiet": True, "cachedir": False}) as ydl:
+            assert ydl.get_info_extractor("Youtube") and ydl.get_info_extractor("Generic")
+        assert {b"jpeg", b"webp", b"png"} <= {bytes(f) for f in QImageReader.supportedImageFormats()}, "faltan formatos de portada"
+        assert QTranslator().load("qtbase_es", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)), "falta el español"
+        assert Player().player is not None, "VLC no arranca"
+    except Exception:  # la ventana de error de un .exe se quedaría esperando un clic
+        import traceback
+        import tempfile
+        Path(tempfile.gettempdir(), "animer-comprobar.log").write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
@@ -1770,6 +1959,8 @@ if __name__ == "__main__":
     elif sys.platform == "darwin":
         os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"  # una app de macOS no hereda el PATH de la terminal (ffprobe)
     app.setStyleSheet(style(config.load_settings()["color"]))
+    if "--comprobar" in sys.argv:
+        sys.exit(self_check())
     w = Player()
     w.show()
     sys.exit(app.exec())

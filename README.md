@@ -27,7 +27,7 @@ zeroweb_player/
 - `settings.json`, `history.json`, `resume.json` se validan al leerlos; un JSON manipulado se ignora. VLC arranca con `--no-lua` y sin autodetectar subtítulos del disco, y avisa si es anterior a 3.0.21.
 - Dependencias **fijadas** (`requirements.txt`); el `.exe` se publica con su `.sha256`.
 - "Modo efímero" borra historial, resume, índice y los archivos descargados por la app al cerrar. `requests` ignora proxies del entorno.
-- **Saltar intro**: en episodios de animeav1 se consulta a AniSkip (`api.aniskip.com`) cuándo es el opening; solo se le envían el id de MyAnimeList de la serie y el número de episodio. El botón solo aparece si hay tiempos medidos sobre un vídeo de la misma duración.
+- **Saltar intro**: en episodios de animeav1 se consulta a AniSkip (`api.aniskip.com`) cuándo es el opening; solo se le envían el id de MyAnimeList de la serie y el número de episodio. El botón solo aparece si hay tiempos medidos sobre un vídeo de la misma duración. Con los mismos datos aparece «Saltar resumen», y «Siguiente episodio» al empezar los créditos finales.
 - **La pasarela de VLC solo entrega vídeo o subtítulos**: si lo que manda el servidor no empieza como un mp4/mkv/webm/avi/ogv (o un SRT/VTT), se corta. Así una lista HLS o DASH disfrazada no puede hacer que VLC se conecte por su cuenta, por fuera del filtro.
 - **Búsqueda y registro**: si la web tiene buscador (formulario GET) aparece a la derecha; "Recientes" guarda sitio > serie > episodio en `history.json` (marcar visto, eliminar). Texto sin URL busca en Archive.org. En el buscador de la web también se prueban los otros nombres de la serie (romaji/inglés) que da AniList (`graphql.anilist.co`, se le envía el texto buscado): «leveling» encuentra «Ore dake Level Up na Ken». También se le pregunta, una vez por serie, por el nombre de cada serie del historial, para juntar en «Recientes» y en la portada el mismo anime visto con otro nombre o en otra web («Overgeared» = «Tempal»).
 
@@ -58,8 +58,10 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 
 ## Interfaz
 
+- **Portada**: las series en emisión muestran «+N nuevos» cuando hay episodios sin ver (se pregunta a AniList, una vez por sesión). Clic derecho en una tarjeta: seguir viendo, marcadores o quitarla de la portada.
 - Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad, subtítulos y volumen ya se pueden usar (⏯ para empezar).
 - La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
 - Barra de tiempo ancha con tiempo al pasar el ratón, ±10 s, velocidad 0.75×–2×, resolución real en el selector de calidad.
-- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos: `Espacio`, `←/→` ±10 s, `I` salta 85 s (intro), `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `F` pantalla completa.
+- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `V` subtítulos, `+`/`-` velocidad, `F` pantalla completa, `Ctrl+L` buscador.
+- **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, subtítulos aparte más grandes (al volver a abrir) y «Voces más claras».
 - Se recuerdan el tamaño de la ventana, el volumen y la última opción idioma · servidor elegida (se aplica a los siguientes episodios si la tienen).

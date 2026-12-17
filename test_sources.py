@@ -116,7 +116,10 @@ from unittest import mock
 page = 'genres:[{slug:"aventura",malId:2}],slug:"sousou-no-frieren",malId:52991'
 with mock.patch.object(S, "_text", return_value=page), mock.patch.object(S, "fetch") as f:
     f.return_value.json.return_value = data
-    assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren/1", 1560) == (3.2, 93.2)
+    assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren/1", 1560) == {"op": (3.2, 93.2), "ed": None, "recap": None}
+    f.return_value.json.return_value = {"results": [{"skipType": k, "interval": {"startTime": a, "endTime": a + 60}, "episodeLength": 1560}
+                                                    for k, a in (("recap", 0), ("op", 90), ("ed", 1400))] + [None]}
+    assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren/1", 1560) == {"op": (90.0, 150.0), "ed": (1400.0, 1460.0), "recap": (0.0, 60.0)}
     assert f.call_args.args[1] == "https://api.aniskip.com/v2/skip-times/52991/1"
     assert S.op_times({}, "https://animeav1.com/media/sousou-no-frieren", 1560) is None
 html_ = '<title>Ver Tempal Episodio 1 Sub Español - AnimeAV1</title><img alt="backdrop" src="https://c/1.jpg"><img alt="Tempal Poster" src="https://c/2.jpg">'

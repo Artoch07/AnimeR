@@ -20,6 +20,9 @@ import library as lib
 import sources as S
 import update
 
+config.DIR = Path(home) / "datos"  # por si config.DIR es una ruta fija: las pruebas nunca tocan datos reales
+config.SETTINGS_FILE, config.RESUME_FILE, config.HISTORY_FILE = (config.DIR / n for n in ("settings.json", "resume.json", "history.json"))
+config.DOWNLOADS = Path(home) / "Videos" / "AnimeR_animes"
 assert str(config.DIR).startswith(home) and str(config.DOWNLOADS).startswith(home)
 update.cleanup = lambda: None
 A.Player.init_vlc = lambda self: setattr(self, "player", MagicMock())
@@ -158,6 +161,55 @@ w.skip_tick()
 w.player.get_state.return_value = vlc.State.Paused
 w.player.get_time.return_value = 0
 
+# resumen y créditos finales
+w.cur, w.loading = {"recap": (0.0, 60.0), "op": (100.0, 190.0), "ed": (1300.0, 1390.0)}, False
+w.player.get_state.return_value = vlc.State.Playing
+w.player.get_length.return_value = 1_440_000
+w.player.get_time.return_value = 5000
+w.skip_tick()
+check("botón de saltar resumen", w.skip.isVisible() and w.skip.text().startswith("Saltar resumen"))
+w.skip_intro()
+check("saltar resumen va a su final", w.player.set_time.call_args.args == (60000,))
+w.on_list, real_on_list = (lambda: True), w.on_list
+w.eps, w.i = eps(), 0
+for t, want in ((1200, False), (1310, True)):
+    w.player.get_time.return_value = t * 1000
+    check(f"siguiente episodio al empezar los créditos (t={t})", w.near_end() == want)
+w.on_list = real_on_list
+w.cur = None
+w.skip_tick()
+
+# accesibilidad: todo tiene nombre para un lector de pantalla y se puede hacer con teclado
+from PyQt6.QtWidgets import QAbstractButton, QAbstractSlider, QComboBox, QLineEdit, QScrollBar
+unnamed = [c for c in w.findChildren((QAbstractButton, QAbstractSlider, QComboBox, QLineEdit))
+           if not isinstance(c, QScrollBar) and not c.accessibleName() and not (isinstance(c, QAbstractButton) and c.text().strip())
+           and not c.objectName().startswith("qt_")]
+check(f"controles con nombre {[type(c).__name__ for c in unnamed]}", not unnamed)
+check("los atajos de la ayuda son los que hay", all(what in w.keys_text() for _, _, what, _ in w.keys))
+w.activateWindow()
+w.setFocus()
+for key, mod, index in ((Qt.Key.Key_Plus, Qt.KeyboardModifier.NoModifier, 2), (Qt.Key.Key_Plus, Qt.KeyboardModifier.KeypadModifier, 3),
+                        (Qt.Key.Key_Minus, Qt.KeyboardModifier.NoModifier, 2), (Qt.Key.Key_Minus, Qt.KeyboardModifier.KeypadModifier, 1)):
+    QTest.keyClick(w, key, mod)
+    check(f"velocidad por teclado ({key.name}, {mod.name})", w.speed.currentIndex() == index)
+w.subs.clear()
+for i, name in enumerate(("Sin subtítulos aparte", "Español")):
+    w.subs.addItem(name, i - 1)
+w.subs.setEnabled(True)
+QTest.keyClick(w, Qt.Key.Key_V)
+check("subtítulos por teclado", w.subs.currentText() == "Español")
+QTest.keyClick(w, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+check("Ctrl+L va al buscador", w.url.hasFocus())
+QTest.keyClick(w.url, Qt.Key.Key_Escape)
+check("Esc sale del buscador", not w.url.hasFocus())
+w.st.update(sub_scale=100, clear_voices=False)
+w.apply_voices()
+check("sin ajustes no se toca nada", not any("sub-text" in x for x in w.vlc_args()) and w.player.set_equalizer.call_args.args == (None,))
+w.st.update(sub_scale=175, clear_voices=True)
+w.apply_voices()
+check("subtítulos grandes y voces claras", "--sub-text-scale=175" in w.vlc_args() and w.player.set_equalizer.call_args.args[0] is not None)
+w.st.update(sub_scale=100, clear_voices=False)
+
 # portada: el logo pausa y enseña tus series sin controles; otra pulsación vuelve al vídeo
 w.cur = eps()[0]
 w.stage.setCurrentWidget(w.video)
@@ -278,6 +330,41 @@ lib.add(a, f, "0")
 w.st["ephemeral"], w.cur = True, None
 w.close()
 check("efímero borra los archivos descargados", not f.exists())
+
+# una respuesta vieja de búsqueda no pisa a la nueva
+w.st["ephemeral"] = False
+got = []
+w.loaded, real_loaded = got.append, w.loaded
+calls.clear(); ok_calls = []
+w.run = lambda fn, ok, *a, bad=None: ok_calls.append(ok)
+w.url.setText("uno"); w.load()
+w.url.setText("dos"); w.load()
+ok_calls[1](["dos"]); ok_calls[0](["uno"])
+check("una carga vieja se descarta", got == [["dos"]])
+w.loaded = real_loaded
+
+# si un servidor falla después de cambiar la lista, no reproduce otro episodio
+bads.clear()
+w.run = lambda fn, ok, *a, bad=None: bads.append(bad)
+w.eps = [dict(e, qualities=[("a", "u"), ("b", "v")]) for e in eps()]
+w.play(1)
+w.eps = eps()
+n = len(bads)
+bads[-1]("boom")
+check("el reintento no salta a otra lista", len(bads) == n and not w.loading)
+
+# episodios nuevos: solo en emisión y contando desde el último visto
+w.run = lambda *a, **k: None
+g = [("a.com", "X", {"aid": 5, "eps": {"https://a.com/media/x/2": {"seen": True}, "https://a.com/media/x/3": {"seen": False}}})]
+w.airing = {5: 4}
+check("2 episodios sin ver ya emitidos", w.new_episodes(g) == 2)
+w.airing = {}
+check("serie terminada: sin aviso", w.new_episodes(g) == 0)
+
+# quitar de la portada borra la serie y sus repetidos
+w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
+w.forget_show(("b.com", "Tempal"))
+check("quitar de la portada", list(w.hist) == ["b.com"] and list(w.hist["b.com"]) == ["Otra"])
 
 assert not failed, failed
 print("OK")

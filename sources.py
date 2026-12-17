@@ -327,6 +327,13 @@ def anilist_id(st, name):
     return next((m["id"] for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])])), 0)
 
 
+def aired(st, ids):
+    """{id de AniList: episodios ya emitidos} de las series que siguen en emisión (una sola petición)."""
+    gql = "query($i:[Int]){Page(perPage:50){media(id_in:$i,type:ANIME,status:RELEASING){id nextAiringEpisode{episode}}}}"
+    found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"i": ids}}).json()["data"]["Page"]["media"]
+    return {m["id"]: m["nextAiringEpisode"]["episode"] - 1 for m in found if m.get("nextAiringEpisode")}
+
+
 def search(st, action, field, query):
     """Busca lo escrito y, además, los otros nombres de la serie (español/inglés/romaji); une los resultados sin repetir."""
     res = Eps()
@@ -444,13 +451,15 @@ def series_info(st, url):
     return {"cover": _parse(st, url).cover}
 
 
-def _pick_op(data, length):
-    """De la respuesta de AniSkip, (inicio, fin) en segundos del opening medido sobre un vídeo de esta misma duración; None si no hay."""
+def _pick_op(data, length, kinds=("op", "mixed-op")):
+    """De la respuesta de AniSkip, (inicio, fin) en segundos del tramo pedido (el opening) medido sobre un vídeo de esta misma duración; None si no hay."""
     best, diff = None, 5
     for x in (data.get("results") or []) if isinstance(data, dict) else []:
         try:
+            if x.get("skipType", "op") not in kinds:
+                continue
             a, b, d = float(x["interval"]["startTime"]), float(x["interval"]["endTime"]), abs(float(x["episodeLength"]) - length)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             continue
         if d <= diff and 0 <= a < b <= length:
             best, diff = (a, b), d
@@ -458,15 +467,16 @@ def _pick_op(data, length):
 
 
 def op_times(st, url, length):
-    """Opening de un episodio /media/<serie>/<n>: el id de MyAnimeList sale de la propia página y los tiempos, de AniSkip."""
+    """Opening, créditos y resumen ({"op", "ed", "recap"}) de un episodio /media/<serie>/<n>: el id de MyAnimeList sale de la propia página y los tiempos, de AniSkip."""
     m = re.match(r"/media/([\w-]+)/(\d+)/?$", urlparse(url or "").path)
     if not m:
         return None
     mal = re.search(rf'slug:"{re.escape(m[1])}",malId:(\d+)', _text(st, url))  # anclado al slug: los géneros también llevan malId
     if not mal:
         return None
-    r = fetch(st, f"https://api.aniskip.com/v2/skip-times/{mal[1]}/{m[2]}", params={"types[]": ["op", "mixed-op"], "episodeLength": 0})
-    return _pick_op(r.json(), length)
+    r = fetch(st, f"https://api.aniskip.com/v2/skip-times/{mal[1]}/{m[2]}", params={"types[]": ["op", "mixed-op", "ed", "mixed-ed", "recap"], "episodeLength": 0})
+    data = r.json()
+    return {k: _pick_op(data, length, kinds) for k, kinds in (("op", ("op", "mixed-op")), ("ed", ("ed", "mixed-ed")), ("recap", ("recap",)))}
 
 
 def fetch_image(st, url, cap=2_000_000):

@@ -14,10 +14,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # herramientas de desarrollo que arrastra collect_submodules y la app nunca usa
+    excludes=['setuptools', 'pkg_resources', 'PyInstaller', 'pefile', 'altgraph', '_pyrepl', 'pydoc_data'],
     noarchive=False,
     optimize=0,
 )
+
+# Fuera lo que se descomprime en cada arranque sin usarse: el OpenGL por software de Qt (la app no usa OpenGL; VLC pinta
+# en su propia ventana) y las traducciones de Qt salvo la española, que es la única que se carga.
+a.binaries = [b for b in a.binaries if not b[0].replace('\\', '/').endswith('/opengl32sw.dll')]
+a.datas = [d for d in a.datas if '/translations/' not in d[0].replace('\\', '/') or d[0].endswith('qtbase_es.qm')]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -30,7 +37,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,  # los binarios comprimidos con UPX disparan antivirus en descargas sin firmar
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
