@@ -518,11 +518,17 @@ def fetch_image(st, url, cap=2_000_000):
     return data
 
 
-def verify_media(path, ext):
-    """Comprobación fuerte: ffprobe fuerza el demuxer del formato esperado, sin protocolos de red, y exige un flujo de vídeo con duración."""
+def need_ffprobe():
+    """Sin ffprobe la descarga no se puede verificar: se avisa antes de bajar nada, no al final."""
     ff = shutil.which("ffprobe")
     if not ff:
         raise Blocked("Falta ffprobe (instala ffmpeg) para verificar el archivo descargado")
+    return ff
+
+
+def verify_media(path, ext):
+    """Comprobación fuerte: ffprobe fuerza el demuxer del formato esperado, sin protocolos de red, y exige un flujo de vídeo con duración."""
+    ff = need_ffprobe()
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         r = subprocess.run([ff, "-v", "error", "-protocol_whitelist", "file", "-f", FFORMAT[ext], "-print_format", "json",
@@ -562,6 +568,7 @@ def download(st, url, dest=None, referer=None, stop=None, on_bytes=None, mega=No
 def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None, mega=None):
     """Descarga con extensión permitida, tope de tamaño/tiempo/espacio, firma y verificación con ffprobe.
     Sin `dest` va a la cuarentena (nombre por hash); con `dest` (ruta sin extensión) a la biblioteca."""
+    need_ffprobe()
     config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
     stem = Path(dest) if dest else config.DOWNLOADS / hashlib.sha1(url.encode()).hexdigest()[:16]
     stem.parent.mkdir(parents=True, exist_ok=True)
@@ -889,6 +896,7 @@ def _fallback(st, ep, dest, stop, on_bytes, errors):
 
 def save(st, ep, qidx=0, stop=None, on_bytes=None):
     """Descarga el episodio a la biblioteca; devuelve (ruta, sha256)."""
+    need_ffprobe()  # fuera del try: ningún otro servidor lo arregla
     dest = library.dest(ep)
     try:
         if ep.get("via"):

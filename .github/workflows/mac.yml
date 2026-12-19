@@ -14,9 +14,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      - run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
       - run: pip install -r requirements.txt pyinstaller pillow
       - run: python test_sources.py && python test_proxy.py && python test_update.py
       - run: pyinstaller --noconfirm AnimeR.spec
+      - name: El ffmpeg de dentro de la app funciona solo
+        run: |
+          ff="$PWD/dist/AnimeR.app/Contents/Frameworks/ffmpeg"
+          fp="$PWD/dist/AnimeR.app/Contents/Frameworks/ffprobe"
+          if otool -L "$ff" "$fp" | grep -E '/opt/homebrew|/usr/local'; then echo "depende de Homebrew"; exit 1; fi
+          brew uninstall --ignore-dependencies ffmpeg
+          env -i "$ff" -v error -f lavfi -i testsrc=duration=1:size=64x64:rate=5 "$RUNNER_TEMP/t.mp4"
+          env -i "$fp" -v error -show_format "$RUNNER_TEMP/t.mp4"
+          du -sh dist/AnimeR.app
       - name: Empaquetar
         run: |
           codesign --force --deep -s - dist/AnimeR.app

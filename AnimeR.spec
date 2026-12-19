@@ -1,6 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
+import shutil
+import sys
+
 hiddenimports = []
 hiddenimports += collect_submodules('yt_dlp')
 
@@ -8,7 +11,8 @@ hiddenimports += collect_submodules('yt_dlp')
 a = Analysis(
     ['app.py'],
     pathex=[],
-    binaries=[],
+    # en Mac van dentro (PyInstaller arrastra sus librerías): quien usa la app no tiene por qué saber instalarlos
+    binaries=[(shutil.which(n), '.') for n in ('ffmpeg', 'ffprobe')] if sys.platform == 'darwin' else [],
     datas=[('assets', 'assets')],
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -49,7 +53,6 @@ exe = EXE(
     icon=['assets/icon.png'],
 )
 
-import sys
 if sys.platform == 'darwin':
     app = BUNDLE(exe, name='AnimeR.app', icon='assets/icon.png', bundle_identifier='com.artoch07.animer')
 

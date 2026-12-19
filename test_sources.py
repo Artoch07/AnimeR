@@ -81,6 +81,17 @@ except S.Blocked:
     pass
 S._check_dns("https://192.168.1.5/x", "")  # IP literal autorizada por la allowlist
 S.socket.getaddrinfo = _g
+# --- sin ffprobe no se baja nada ---
+with _patch.object(S.shutil, "which", return_value=None), _patch.object(S, "fetch") as _f:
+    for _call in (lambda: S.save({}, {}), lambda: S.download({}, "https://x/a.mp4", "nada")):
+        try:
+            _call()
+        except S.Blocked as e:
+            assert "ffprobe" in str(e)
+        else:
+            raise SystemExit("FALLO: descargó sin ffprobe")
+    assert not _f.called, "FALLO: pidió datos sin ffprobe"
+
 # --- verificación de vídeo (ffprobe) ---
 import os, shutil, subprocess, tempfile
 # descarga cortada: el trozo se queda y la siguiente pide solo lo que falta

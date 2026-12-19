@@ -2534,7 +2534,8 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         app.setFont(QFont("Segoe UI", 10))
     elif sys.platform == "darwin":
-        os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"  # una app de macOS no hereda el PATH de la terminal (ffprobe)
+        # primero el ffmpeg que va dentro de la app; una app de macOS no hereda el PATH de la terminal
+        os.environ["PATH"] = os.pathsep.join([getattr(sys, "_MEIPASS", ""), os.environ["PATH"], "/opt/homebrew/bin", "/usr/local/bin"]).lstrip(os.pathsep)
     app.setStyleSheet(style(config.load_settings()["color"]))
     if "--comprobar" in sys.argv:
         sys.exit(self_check())
