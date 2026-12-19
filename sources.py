@@ -3,6 +3,7 @@
 Un episodio es un dict: {title, qualities: [(etiqueta, url)] | None, subs: [(lang, url)], ia: id | None, page: url | None}
 `qualities=None` significa "aún sin resolver" (se resuelve al reproducir).
 """
+import base64
 import hashlib
 import json
 import ipaddress
@@ -413,6 +414,11 @@ def _html_fill(ep, p, base):
     LANG = {"SUB": "Subtitulado", "LAT": "Latino (doblado)"}
     emb = list(dict.fromkeys((f"{LANG.get(lang, lang)} · {srv}", e) for srv, lang, h in p.dls if (e := _embed(h))))  # la página repite la tabla
     emb = list(dict.fromkeys(emb + _embeds_blob(getattr(p, "text", ""))))
+    block = re.search(r"downloads:\{(.*?)\}\},uses:", getattr(p, "text", ""), re.S)
+    ep["mega"] = re.findall(r'(\w+):\[[^\]]*?server:"Mega",url:"([^"]+)"', block[1] + "}" if block else "")
+    blob = re.search(r"embeds:\{(.*?)\},downloads:", getattr(p, "text", ""), re.S)
+    ep["hls"] = [(lang, u) for lang, blk in re.findall(r"(\w+):\[(.*?)\]", blob[1] if blob else "", re.S)
+                 for u in re.findall(r'server:"HLS",url:"([^"]+)"', blk)]
     ep["qualities"], ep["subs"], ep["dl"] = q + emb, [], not srcs and not emb  # sin <video> ni embed: hay que descargar
 
 
@@ -543,9 +549,9 @@ def part_files(stem):
     return stem.with_name(stem.name + ".part"), stem.with_name(stem.name + ".part.size")
 
 
-def download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
+def download(st, url, dest=None, referer=None, stop=None, on_bytes=None, mega=None):
     try:
-        return _download(st, url, dest, referer, stop, on_bytes)
+        return _download(st, url, dest, referer, stop, on_bytes, mega)
     except Exception:
         if not dest:  # descarga en cuarentena: nadie la va a reanudar, no se deja el trozo
             for p in part_files(config.DOWNLOADS / hashlib.sha1(url.encode()).hexdigest()[:16]):
@@ -553,7 +559,7 @@ def download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
         raise
 
 
-def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
+def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None, mega=None):
     """Descarga con extensión permitida, tope de tamaño/tiempo/espacio, firma y verificación con ffprobe.
     Sin `dest` va a la cuarentena (nombre por hash); con `dest` (ruta sin extensión) a la biblioteca."""
     config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
@@ -580,7 +586,7 @@ def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
     with r:
         name = urlparse(r.url).path
         m = re.search(r'filename="?([^";]+)', r.headers.get("Content-Disposition", ""))
-        ext = os.path.splitext(name)[1].lower() or (os.path.splitext(m.group(1))[1].lower() if m else "")
+        ext = mega[0] if mega else os.path.splitext(name)[1].lower() or (os.path.splitext(m.group(1))[1].lower() if m else "")
         if ext not in MAGIC:
             raise Blocked(f"Tipo de archivo no permitido: {ext or '(sin extensión)'}")
         final = stem.with_name(stem.name + ext)
@@ -593,6 +599,7 @@ def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
             raise Limit("file", size, f"El archivo pesa {size / 2**30:.1f} GB y el límite por archivo es {st['max_file_gb']} GB")
         used, cap = _room(st, size)
         meta.write_text(str(size))
+        plain = mega[1](have) if mega else None  # Mega manda el archivo cifrado: se descifra según llega
         n, t0 = have, time.monotonic()
         with open(part, "ab" if have else "wb") as f:  # si algo falla el trozo se queda, para seguir luego
             for chunk in r.iter_content(1 << 20):
@@ -607,7 +614,7 @@ def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
                     raise Blocked("Cancelado")
                 if on_bytes:
                     on_bytes(n, size)
-                f.write(chunk)
+                f.write(plain(chunk) if plain else chunk)
         if size and n < size:
             raise Blocked("La descarga se cortó")
     try:
@@ -712,10 +719,189 @@ def resolve(st, ep, qidx=0, pref=None):
     return prepare(st, ep, qidx, pref)
 
 
+def _prepare_any(st, ep):
+    """Como el reproductor: si un servidor no responde se prueban los demás. Solo al resolver: cambiar a mitad de bajada perdería lo bajado."""
+    errors = []
+    i = 0
+    while True:
+        try:
+            return prepare(st, ep, i)
+        except Exception as e:
+            qs = ep.get("qualities") or []
+            if not qs:
+                raise
+            errors.append(f"{qs[min(i, len(qs) - 1)][0]}: {e}")
+            i += 1
+            if i >= len(qs):
+                raise ValueError("Ningún servidor funcionó\n" + "\n".join(errors)) from None
+
+
+def _mega_cipher(key, offset):
+    """Descifrador AES-CTR de un archivo público de Mega, colocado en el byte `offset` (para reanudar)."""
+    from Cryptodome.Cipher import AES
+    aes = bytes(a ^ b for a, b in zip(key[:16], key[16:]))
+    c = AES.new(aes, AES.MODE_CTR, nonce=b"", initial_value=(int.from_bytes(key[16:24], "big") << 64) + offset // 16)
+    c.decrypt(bytes(offset % 16))
+    return c.decrypt
+
+
+def mega_download(st, url, dest, stop=None, on_bytes=None):
+    """Enlace público https://mega.nz/file/<id>#<clave>, por la API oficial de Mega (HTTPS y allowlist como todo)."""
+    from Cryptodome.Cipher import AES
+    b64 = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    m = re.fullmatch(r"https://mega\.nz/file/([\w-]+)#([\w-]{43})", url)
+    if not m:
+        raise Blocked("Enlace de Mega no reconocido")
+    key = b64(m[2])
+    info = fetch(st, "https://g.api.mega.co.nz/cs", json=[{"a": "g", "g": 1, "ssl": 2, "p": m[1]}]).json()
+    info = info[0] if isinstance(info, list) else info
+    if not isinstance(info, dict) or "g" not in info:
+        raise Blocked(f"Mega no entrega el archivo (código {info if isinstance(info, int) else info.get('e')})")
+    aes = bytes(a ^ b for a, b in zip(key[:16], key[16:]))
+    attrs = AES.new(aes, AES.MODE_CBC, bytes(16)).decrypt(b64(info["at"]))
+    if not attrs.startswith(b"MEGA{"):
+        raise Blocked("La clave de Mega no abre el archivo")
+    ext = os.path.splitext(json.loads(attrs[4:].rstrip(b"\0"))["n"])[1].lower()
+    try:
+        # shortcut: no se comprueba el MAC de Mega; la firma del vídeo y ffprobe detectan un archivo roto
+        return download(st, info["g"], dest, None, stop, on_bytes, mega=(ext, lambda off: _mega_cipher(key, off)))
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 509:
+            raise Blocked("Mega: has gastado la descarga gratis por ahora, prueba dentro de unas horas") from None
+        raise
+
+
+def _remux(path):
+    """Los trozos pegados se ven, pero VLC no sabe cuánto duran: se reempaquetan (sin recomprimir)."""
+    ff = shutil.which("ffmpeg")
+    if not ff:  # shortcut: sin ffmpeg no hay duración en VLC; ya se exige ffprobe, que viene con él
+        return
+    out = path.with_name(path.name + ".mp4")
+    try:
+        r = subprocess.run([ff, "-v", "error", "-y", "-protocol_whitelist", "file", "-f", "mp4", "-i", str(path), "-c", "copy", "-movflags", "+faststart", str(out)],
+                           capture_output=True, timeout=600, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        if r.returncode:
+            raise Blocked("No se pudo preparar el vídeo HLS")
+        out.replace(path)
+    finally:
+        out.unlink(missing_ok=True)
+
+
+def hls_download(st, url, dest, stop=None, on_bytes=None):
+    """El reproductor HLS de AnimeAV1: los trozos (MP4 fragmentado) se piden en orden y se pegan en un .mp4."""
+    m = re.fullmatch(r"https://player\.zilla-networks\.com/play/([0-9a-f]{32})", url)
+    if not m:
+        raise Blocked("Enlace HLS no reconocido")
+    own = {"Sec-Fetch-Site": "same-origin"}  # el servidor solo responde a peticiones de su propio reproductor
+
+    def get(u):
+        with fetch(st, u, stream=True, headers=own) as r:
+            data = r.raw.read((64 << 20) + 1, decode_content=True)
+        if len(data) > 64 << 20:
+            raise Blocked("Trozo HLS demasiado grande")
+        return data
+
+    text = get(f"https://player.zilla-networks.com/m3u8/{m[1]}").decode("utf-8", "replace")
+    init = re.search(r'#EXT-X-MAP:URI="([^"]+)"', text)
+    urls = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")]
+    if not init or not urls or "#EXT-X-KEY" in text or "#EXT-X-BYTERANGE" in text:
+        raise Blocked("Lista HLS no compatible")
+    urls = [urljoin(url, u) for u in [init[1], *urls]]
+    config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    stem = Path(dest)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    part, meta = part_files(stem)
+    try:  # para reanudar: cuántos trozos y bytes hay ya
+        tag, ident, done, n = meta.read_text().split()
+        done, n = int(done), int(n)
+        if tag != "hls" or ident != m[1] or part.stat().st_size < n:
+            done = n = 0
+    except (OSError, ValueError):
+        done = n = 0
+    fcap, t0, size = st["max_file_gb"] << 30, time.monotonic(), 0
+    used, cap = _room(st, n)
+    if shutil.disk_usage(config.DOWNLOADS).free < 3 << 30:  # no se sabe cuánto pesará, y al final se reempaqueta
+        raise Blocked("Poco espacio en disco")
+    with open(part, "r+b" if done else "wb") as f:
+        f.truncate(n)
+        f.seek(n)
+        for i in range(done, len(urls)):
+            if stop and stop():
+                raise Blocked("Cancelado")
+            if time.monotonic() - t0 > MAX_SECONDS:
+                raise Blocked("Descarga demasiado lenta (>4 h)")
+            data = get(urls[i])
+            n += len(data)
+            if n > fcap:
+                raise Limit("file", n, f"El archivo supera el límite por archivo de {st['max_file_gb']} GB")
+            if used + n > cap:
+                raise Limit("total", used + n, f"Se ha alcanzado el límite total de {st['max_total_gb']} GB")
+            f.write(data)
+            f.flush()
+            meta.write_text(f"hls {m[1]} {i + 1} {n}")
+            size = n * len(urls) // (i + 1)  # HLS no dice cuánto pesa: se calcula por lo que va saliendo
+            if on_bytes:
+                on_bytes(n, size)
+    try:
+        _remux(part)
+        verify_media(part, ".mp4")
+    except Blocked:
+        part.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+        raise
+    final = stem.with_name(stem.name + ".mp4")
+    part.replace(final)
+    meta.unlink(missing_ok=True)
+    _mark_web(final, url, None)
+    return str(final)
+
+
+def alternatives(st, ep):
+    """[(servidor, idioma, url)] de las descargas de reserva: Mega primero y HLS después, en tu idioma."""
+    dub = st.get("pref_q", "").startswith(("Doblado", "Latino"))
+    return [(kind, lang, u) for kind, key in (("Mega", "mega"), ("HLS", "hls"))
+            for lang, u in sorted(ep.get(key) or [], key=lambda q: (q[0] == "DUB") != dub)]
+
+
+def _fallback(st, ep, dest, stop, on_bytes, errors):
+    if ep.get("via"):  # elegido a mano
+        kind, lang, url = ep["via"]
+        options = [(kind, lang, url)]
+    else:
+        alts = alternatives(st, ep)
+        options = [next(a for a in alts if a[0] == k) for k in dict.fromkeys(a[0] for a in alts)]  # uno por servidor
+        part, meta = part_files(dest)
+        if meta.exists() and meta.read_text().startswith("hls "):  # lo empezado por HLS sigue por HLS
+            options.sort(key=lambda a: a[0] != "HLS")
+    for kind, _, url in options:
+        try:
+            return (mega_download if kind == "Mega" else hls_download)(st, url, dest, stop, on_bytes)
+        except Limit:
+            raise
+        except Exception as e:
+            part = part_files(dest)[0]
+            # cancelado o cortado a medias: no se pasa al siguiente, que pisaría lo ya bajado
+            if (stop and stop()) or (part.exists() and part.stat().st_size):
+                raise
+            errors.append(f"{kind}: {e}")
+    raise ValueError("\n".join(errors))
+
+
 def save(st, ep, qidx=0, stop=None, on_bytes=None):
     """Descarga el episodio a la biblioteca; devuelve (ruta, sha256)."""
-    out = prepare(st, ep, qidx)
     dest = library.dest(ep)
+    try:
+        if ep.get("via"):
+            if ep.get("html"):
+                _html_fill(ep, _parse(st, ep["html"]), ep["html"])
+            out = _fallback(st, ep, dest, stop, on_bytes, [])
+            return out, library.sha256(out)
+        out = _prepare_any(st, ep)
+    except Exception as e:  # ningún servidor de vídeo: quedan las descargas de reserva
+        if ep.get("via") or not alternatives(st, ep):
+            raise
+        out = _fallback(st, ep, dest, stop, on_bytes, [str(e)])
+        return out, library.sha256(out)
     if not out.startswith("https://"):  # enlace de descarga directa: ya está en cuarentena, solo se mueve
         dest.parent.mkdir(parents=True, exist_ok=True)
         final = dest.with_name(dest.name + Path(out).suffix)

@@ -67,7 +67,7 @@ def load_settings():
     for k, v in DEFAULTS.items():  # un valor de tipo equivocado vuelve al por defecto
         if not isinstance(st[k], type(v)) or (isinstance(v, list) and not all(isinstance(i, str) for i in st[k])):
             st[k] = v
-    st["allowlist"] = list(dict.fromkeys(st["allowlist"] + ["animeav1.com", "graphql.anilist.co", "api.aniskip.com"]))  # AnimeAV1, la búsqueda por otros nombres y «Saltar intro» siempre disponibles (también con ajustes antiguos)
+    st["allowlist"] = list(dict.fromkeys(st["allowlist"] + ["animeav1.com", "graphql.anilist.co", "api.aniskip.com", "mega.co.nz", "zilla-networks.com"]))  # AnimeAV1, la búsqueda por otros nombres y «Saltar intro» siempre disponibles (también con ajustes antiguos)
     st["dl_ahead"] = min(max(st["dl_ahead"], 1), 10)
     return st
 

@@ -530,6 +530,40 @@ check("con todo lo descargado visto, borra la serie", dropped == ["L"])
 w.drop_show, w.st["del_series"], w.hist, w.eps = real_drop_show, False, {}, []
 w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Paused, 0.5
 
+# el error se queda a la vista y se copia con un clic
+w.closing, w.dl_stop, w.dlq, w.run = False, False, [], lambda *a, **k: None
+w.dl_busy, w.dl_cur = True, dict(half)
+w.dl_fail("Ningún servidor funcionó\nA: 404")
+w.err_btn.click()
+clip = QApplication.clipboard().text()
+check("copiar el error", not w.err_btn.isHidden() and half["html"] in clip and "A: 404" in clip and "Descarga fallida" in clip)
+w.drop_pending(list(w.failed))
+
+# Mega y HLS se pueden elegir en «Calidad»: descargan y luego se reproducen
+lib._save({})
+ep = {"title": "Episodio 1", "show": "S", "html": "https://animeav1.com/media/s/1", "qualities": [("A", "u")], "subs": [],
+      "mega": [("SUB", "https://mega.nz/file/a#b")], "hls": [("SUB", "https://player.zilla-networks.com/play/x")]}
+w.run = lambda *a, **k: None
+w.eps, w.i, w.cur, w.dlq, w.dl_busy = [ep], 0, ep, [], False
+w.fill_quality(ep, ep["qualities"], -1)
+check("Mega y HLS al final de Calidad", w.quality.count() == 3 and "Mega" in w.quality.itemText(1) and "HLS" in w.quality.itemText(2))
+w.pick_quality(2)
+check("elegir HLS lo descarga por HLS", w.dl_busy and w.dl_cur["via"][0] == "HLS" and w.play_when_ready == ep["html"])
+w.dl_busy, w.play_when_ready = False, None
+# página sin MP4Upload ni Voe: al fallar, «Calidad» ofrece igualmente las reservas
+bads.clear()
+w.run = lambda fn, ok, *a, bad=None: bads.append(bad)
+bare = dict(ep, qualities=[])
+w.eps, w.cur = [bare], None
+w.play(0)
+bads[-1]("No se encontró un flujo")
+check("sin mp4 ni voe salen Mega y HLS", w.quality.count() == 2 and all("⬇" in w.quality.itemText(n) for n in range(2)))
+w.run = lambda *a, **k: None
+w.pick_quality(0)
+check("y elegir Mega lo descarga", w.dl_busy and w.dl_cur["via"][0] == "Mega")
+w.dl_busy, w.play_when_ready, w.eps, w.cur = False, None, [], None
+lib.save_pending([])
+
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
 w.forget_show(("b.com", "Tempal"))

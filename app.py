@@ -229,6 +229,8 @@ QSpinBox::up-button:pressed,QSpinBox::down-button:pressed{background:#d7263d}
 QPushButton#section{background:transparent;border:0;border-radius:9px;padding:6px 14px;color:#9aa1b2;font-weight:600}
 QPushButton#section:hover{background:#241c1f;color:#e8e8ec}
 QPushButton#section:checked{background:#d7263d;color:white}
+QPushButton#error{background:#3a1a1f;border:1px solid #d7263d;border-radius:8px;padding:2px 10px;color:#ffd7dc}
+QPushButton#error:hover{background:#d7263d;color:white}
 QFrame#dlcard{background:#181315;border:1px solid #2b2125;border-radius:12px}
 QFrame#dlcard QLabel{background:transparent}
 QProgressBar{background:#2b2125;border:0;border-radius:4px}
@@ -504,6 +506,7 @@ class Player(QMainWindow):
         self.hist, self.search, self.want, self.cur_seen = config.load_history(), None, None, True
         self.cur, self.dlq, self.dl_busy, self.dl_stop, self.dl_info, self.trash = None, [], False, False, None, set()
         self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
+        self.qbase, self.alts, self.play_when_ready = [], [], None
         self.failed, self.closing = lib.load_pending(), False  # descargas sin terminar
         self.want_next, self.cover_asked, self.aid_asked = False, set(), set()
         self.loading = False  # hay un episodio resolviéndose: VLC aún informa del estado del anterior
@@ -792,6 +795,13 @@ class Player(QMainWindow):
         self.sec_label = QLabel()
         shield = QLabel()
         shield.setPixmap(ico("shield", "#9aa1b2").pixmap(16, 16))
+        self.err_btn = QPushButton()  # el último error se queda a la vista; un clic lo copia
+        self.err_btn.setObjectName("error")
+        self.err_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.err_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.err_btn.clicked.connect(self.copy_error)
+        self.err_btn.hide()
+        self.status.addPermanentWidget(self.err_btn)
         self.status.addPermanentWidget(shield)
         self.status.addPermanentWidget(self.sec_label)
 
@@ -947,11 +957,21 @@ class Player(QMainWindow):
         {"win32": self.player.set_hwnd, "darwin": self.player.set_nsobject}.get(sys.platform, self.player.set_xwindow)(wid)
 
     # --- Carga / reproducción ---
+    def report(self, what, msg, url=""):
+        self.err_text = "\n".join(x for x in (f"AnimeR {update.VERSION}", what, url, msg) if x)
+        self.err_btn.setText(f"⚠  {what[:60]} — clic para copiar el error")
+        self.err_btn.setToolTip(f"<p>{html.escape(msg[:600])}</p>")
+        self.err_btn.show()
+
+    def copy_error(self):
+        QApplication.clipboard().setText(self.err_text)
+        self.status.showMessage("Error copiado: ya puedes pegarlo", 4000)
+
     def run(self, fn, ok, *args, bad=None):
         j = Job(fn, *args)
         self.jobs.add(j)
         j.done.connect(ok)
-        j.fail.connect(bad or (lambda m: self.status.showMessage(m, 10000)))
+        j.fail.connect(bad or (lambda m: self.report("Algo falló", m, self.url.text())))
         j.finished.connect(lambda: self.jobs.discard(j))
         j.start()
 
@@ -1035,10 +1055,12 @@ class Player(QMainWindow):
                 self.play(i, nxt, seek, bad)
             elif len(bad) > 1:
                 self.loading = False
-                self.status.showMessage("Ningún servidor funcionó — " + " · ".join(f"{qs[n][0]}: {m}" for n, m in bad.items()), 30000)
+                self.offer_alternatives(new, qs)
+                self.report("Ningún servidor funcionó", "\n".join(f"{qs[n][0]}: {m}" for n, m in bad.items()), new.get("html") or new.get("page") or "")
             else:
                 self.loading = False
-                self.status.showMessage(msg, 10000)
+                self.offer_alternatives(new, qs)
+                self.report("No se pudo reproducir", msg, new.get("html") or new.get("page") or "")
         self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 and not failed else None, bad=next_server)
 
     def list_click(self, r):
@@ -1058,10 +1080,7 @@ class Player(QMainWindow):
         self.loading, ep = False, self.cur
         qidx = ep.get("qsel", qidx) if ep["qualities"] else 0  # la opción que realmente resolvió prepare (preferencia o elegida)
         qs = ep["qualities"] or [("Local", url)]
-        self.quality.clear()
-        self.quality.addItems([f"{q} · {ep.get('res', {})[n]}" if n in ep.get("res", {}) else q for n, (q, _) in enumerate(qs)])
-        self.quality.setCurrentIndex(min(qidx, len(qs) - 1))
-        self.qbase = [q for q, _ in qs]
+        self.fill_quality(ep, qs, min(qidx, len(qs) - 1))
         media = self.inst.media_new(self.gw.register(url, ep.get("referer"))) if url.startswith("https://") else self.inst.media_new_path(url)
         self.player.set_media(media)
         self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[self.speed.currentIndex()])
@@ -1094,10 +1113,37 @@ class Player(QMainWindow):
                 "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
         return args
 
+    def fill_quality(self, ep, qs, current):
+        """Los servidores del episodio y, al final, las descargas de reserva (no se pueden ver en directo)."""
+        self.quality.clear()
+        self.quality.addItems([f"{q} · {ep.get('res', {})[n]}" if n in ep.get("res", {}) else q for n, (q, _) in enumerate(qs)])
+        self.qbase = [q for q, _ in qs]
+        self.alts = [] if lib.get(ep) else S.alternatives(self.st, ep)
+        for kind, lang, _ in self.alts:
+            self.quality.addItem(f"⬇ {'Doblado' if lang == 'DUB' else 'Subtitulado'} · {kind} (descargar y ver)")
+        self.quality.setCurrentIndex(current)
+
+    def offer_alternatives(self, ep, qs):
+        self.status.clearMessage()
+        self.fill_quality(ep, qs, -1)
+        if self.alts:
+            self.status.showMessage("Elige Mega o HLS en «Calidad» para descargarlo y verlo", 30000)
+
+    def download_via(self, alt):
+        ep, k = self.cur, lib.key(self.cur)
+        if self.dl_busy and lib.key(self.dl_cur) == k:
+            return self.status.showMessage("Este episodio ya se está descargando", 5000)
+        self.dlq = [e for e in self.dlq if lib.key(e) != k]  # la elección a mano sustituye a lo que hubiera en cola
+        self.play_when_ready = k
+        self.enqueue({**ep, "via": list(alt)})
+        self.status.showMessage(f"Descargando por {alt[0]}: se pondrá solo al terminar", 8000)
+
     def pick_quality(self, q):
         """Cambia de idioma/servidor y lo recuerda para los siguientes episodios."""
         if not self.on_list():
             return self.status.showMessage("Abre de nuevo la serie para cambiar la calidad", 4000)
+        if q >= len(self.qbase):
+            return self.download_via(self.alts[q - len(self.qbase)])
         if q < len(self.qbase) and self.qbase[q] != "Local":
             self.st["pref_q"] = self.qbase[q]
             config.save_settings(self.st)
@@ -1873,6 +1919,10 @@ class Player(QMainWindow):
         elif used < 0.8 * cap:
             self.warned = False
         self.status.showMessage(f"Descargado: {ep['title']}", 4000)
+        if self.play_when_ready == lib.key(ep) and self.cur is not None and lib.key(self.cur) == self.play_when_ready and self.on_list() \
+                and self.stage.currentWidget() is self.video:
+            self.play_when_ready, self.go = None, True
+            self.play(self.i)
         self.next_dl()
         self.save_pending()
 
@@ -1896,7 +1946,8 @@ class Player(QMainWindow):
                     self.dlq.clear()
         else:
             self.failed.append(self.dl_cur)
-            self.status.showMessage(f"Descarga fallida: {msg}. Podrás continuarla al volver a abrir AnimeR", 10000)
+            self.report(f"Descarga fallida: {self.dl_cur['title']}", msg, self.dl_cur.get("html") or self.dl_cur.get("page") or "")
+            self.status.showMessage("Podrás continuarla al volver a abrir AnimeR", 10000)
         self.next_dl()  # tras cancelar la cola está vacía, salvo lo que se haya encolado después
         self.save_pending()
 
@@ -2238,6 +2289,7 @@ class Player(QMainWindow):
         if state == vlc.State.Error and not self.loading and self.cur is not None and self.cur is not getattr(self, "failed_ep", None):
             self.failed_ep = self.cur
             self.status.showMessage("Este servidor no se pudo reproducir: prueba otra opción en Calidad", 15000)
+            self.report("VLC no pudo reproducir", self.quality.currentText(), self.cur.get("html") or self.cur.get("page") or "")
         if not self.slider.isSliderDown():
             self.slider.setValue(int(max(self.player.get_position(), 0) * 1000))
         t, n = max(self.player.get_time(), 0) // 1000, max(self.player.get_length(), 0) // 1000
@@ -2355,6 +2407,7 @@ def self_check():
     try:
         from PyQt6.QtGui import QImageReader
         import socks, ssl  # noqa: F401,E401  (proxy SOCKS y HTTPS)
+        from Cryptodome.Cipher import AES  # noqa: F401  (descargas de Mega)
         from yt_dlp import YoutubeDL
         with YoutubeDL({"quiet": True, "cachedir": False}) as ydl:
             assert ydl.get_info_extractor("Youtube") and ydl.get_info_extractor("Generic")

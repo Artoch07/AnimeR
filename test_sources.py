@@ -123,6 +123,128 @@ def resume_check():
 
 
 resume_check()
+
+
+def fallback_check():
+    real = S.prepare
+    def fake(st, ep, i=0, pref=None):
+        ep["qualities"] = [("A", "u"), ("B", "v")]
+        if i == 0 or ep.get("all"):
+            raise ValueError("404")
+        return "ok"
+    S.prepare = fake
+    try:
+        assert S._prepare_any({}, {}) == "ok"
+        try:
+            S._prepare_any({}, {"all": True})
+            raise AssertionError("debió fallar")
+        except ValueError as e:
+            assert "A: 404" in str(e) and "B: 404" in str(e)
+    finally:
+        S.prepare = real
+
+
+fallback_check()
+
+
+def mega_check():
+    import base64, config, json
+    from pathlib import Path
+    from Cryptodome.Cipher import AES
+    key = bytes(range(32))
+    aes = bytes(a ^ b for a, b in zip(key[:16], key[16:]))
+    whole = b"\0\0\0\x18ftypmp42" + bytes(range(256)) * 3
+    enc = AES.new(aes, AES.MODE_CTR, nonce=b"", initial_value=int.from_bytes(key[16:24], "big") << 64).encrypt(whole)
+    attrs = b"MEGA" + json.dumps({"n": "v.mp4"}).encode()
+    at = AES.new(aes, AES.MODE_CBC, bytes(16)).encrypt(attrs + bytes(-len(attrs) % 16))
+    b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+    class R:
+        def __init__(self, data=b"", code=200, headers={}, body=None):
+            self.data, self.status_code, self.headers, self.body, self.url = data, code, headers, body, "https://x.userstorage.mega.co.nz/dl/abc"
+        def iter_content(self, n):
+            yield self.data
+        def json(self):
+            return self.body
+        def close(self):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+    cut = [True]
+    def fake(st, url, headers=None, json=None, **k):
+        if json:
+            return R(body=[{"g": "https://x.userstorage.mega.co.nz/dl/abc", "at": b64(at)}])
+        if headers:
+            have = int(headers["Range"][6:-1])
+            return R(enc[have:], 206, {"Content-Range": f"bytes {have}-{len(enc) - 1}/{len(enc)}"})
+        return R(enc[:37] if cut else enc, 200, {"Content-Length": str(len(enc))})  # 37: corte que no cae en bloque
+    old = S.fetch, S.verify_media, config.DOWNLOADS
+    S.fetch, S.verify_media, config.DOWNLOADS = fake, lambda *a: None, Path(tempfile.mkdtemp())
+    st, stem, link = {"max_file_gb": 1, "max_total_gb": 1, "allowlist": []}, config.DOWNLOADS / "ep", "https://mega.nz/file/AbCd#" + b64(key)
+    try:
+        try:
+            S.mega_download(st, link, stem)
+            raise AssertionError("debió cortarse")
+        except S.Blocked:
+            pass
+        cut.clear()
+        assert Path(S.mega_download(st, link, stem)).read_bytes() == whole
+        page = type("P", (), {"videos": [], "tabs": [], "files": [], "dls": [], "text": 'downloads:{DUB:[{server:"Mega",url:"https://mega.nz/file/d#k"}],SUB:[{server:"1Fichier",url:"u"},{server:"Mega",url:"https://mega.nz/file/s#k"}]}},uses:'})()
+        ep = {}
+        S._html_fill(ep, page, "https://animeav1.com/media/x/1")
+        assert ep["mega"] == [("DUB", "https://mega.nz/file/d#k"), ("SUB", "https://mega.nz/file/s#k")], ep["mega"]
+    finally:
+        S.fetch, S.verify_media, config.DOWNLOADS = old
+
+
+mega_check()
+
+
+def hls_check():
+    import config
+    from pathlib import Path
+    ident = "a" * 32
+    listing = '#EXTM3U\n#EXT-X-MAP:URI="https://player.zilla-networks.com/segs/x/init.html"\n#EXTINF:1,\nhttps://player.zilla-networks.com/segs/x/0.html\n#EXTINF:1,\nhttps://player.zilla-networks.com/segs/x/1.html\n'
+    class R:
+        def __init__(self, data):
+            import io
+            buf = io.BytesIO(data)
+            self.raw = type("Raw", (), {"read": lambda _, n, decode_content=True: buf.read(n)})()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+    broken, asked = [True], []
+    def fake(st, url, headers=None, **k):
+        assert headers == {"Sec-Fetch-Site": "same-origin"}
+        name = url.rsplit("/", 1)[1]
+        asked.append(name)
+        if name == "1.html" and broken:
+            raise S.requests.ConnectionError("corte")
+        return R(listing.encode() if name == ident else name.encode())
+    old = S.fetch, S.verify_media, config.DOWNLOADS, S.mega_download, S._remux
+    S.fetch, S.verify_media, config.DOWNLOADS = fake, lambda *a: None, Path(tempfile.mkdtemp())
+    st, stem = {"max_file_gb": 1, "max_total_gb": 1, "allowlist": [], "pref_q": ""}, config.DOWNLOADS / "ep"
+    ep = {"hls": [("SUB", f"https://player.zilla-networks.com/play/{ident}")], "mega": [("SUB", "https://mega.nz/file/a#b")]}
+    def no_mega(*a, **k):
+        raise S.Blocked("Mega no entrega el archivo")
+    S.mega_download, S._remux = no_mega, lambda p: None
+    try:
+        try:
+            S._fallback(st, ep, stem, None, None, [])
+            raise AssertionError("debió cortarse")
+        except S.requests.ConnectionError:
+            pass
+        broken.clear(); asked.clear()
+        out = S._fallback(st, ep, stem, None, None, [])
+        assert Path(out).read_bytes() == b"init.html0.html1.html" and asked == [ident, "1.html"], asked
+        assert [a[0] for a in S.alternatives(st, ep)] == ["Mega", "HLS"]
+    finally:
+        S.fetch, S.verify_media, config.DOWNLOADS, S.mega_download, S._remux = old
+
+
+hls_check()
 if shutil.which("ffmpeg") and shutil.which("ffprobe"):
     d = tempfile.mkdtemp()
     ok = os.path.join(d, "ok.mp4")
