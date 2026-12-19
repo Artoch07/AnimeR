@@ -2517,6 +2517,11 @@ def self_check():
         assert {b"jpeg", b"webp", b"png"} <= {bytes(f) for f in QImageReader.supportedImageFormats()}, "faltan formatos de portada"
         assert QTranslator().load("qtbase_es", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)), "falta el español"
         assert Player().player is not None, "VLC no arranca"
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            for name in ("ffmpeg", "ffprobe"):
+                ff = shutil.which(name)
+                assert ff and ff.startswith(sys._MEIPASS), f"{name} no va dentro de la app: {ff}"
+                subprocess.run([ff, "-version"], check=True, capture_output=True, timeout=30)
     except Exception:  # la ventana de error de un .exe se quedaría esperando un clic
         import traceback
         import tempfile
