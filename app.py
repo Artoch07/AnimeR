@@ -10,11 +10,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import vlc
-from PyQt6.QtCore import QByteArray, QLibraryInfo, QPoint, QTranslator, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QByteArray, QDateTime, QLocale, QLibraryInfo, QPoint, QTranslator, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCursor, QColor, QPainter, QPainterPath, QPen, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QInputDialog,
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-                             QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QLayout, QStackedWidget, QStyle, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QScrollArea, QSystemTrayIcon, QProgressBar, QLayout, QStackedWidget, QStyle, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import bookmarks as bm
 import config
@@ -76,18 +76,19 @@ class SettingsDialog(QDialog):
         bb.button(QDialogButtonBox.StandardButton.Ok).setText("Aplicar")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        f = QFormLayout(self)
+        body = self.body = QWidget()
+        f = QFormLayout(body)
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(body)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer = QVBoxLayout(self)
+        outer.addWidget(self.scroll)
         self.color = QComboBox()
         self.color.addItems(list(COLORS))
         self.color.setCurrentText(st["color"])
         f.addRow("Color", self.color)
-        self.subsize = QComboBox()
-        for name, pct in (("Normales", 100), ("Grandes", 135), ("Muy grandes", 175)):
-            self.subsize.addItem(name, pct)
-        self.subsize.setCurrentIndex(max(self.subsize.findData(st["sub_scale"]), 0))
-        self.subsize.setToolTip("Solo los subtítulos aparte, no los grabados en el vídeo. Se aplica al volver a abrir AnimeR.")
-        self.subsize.setAccessibleName("Tamaño de los subtítulos")
-        f.addRow("Subtítulos", self.subsize)
         self.voices = QCheckBox("Voces más claras (menos graves)")
         self.voices.setChecked(st["clear_voices"])
         f.addRow(self.voices)
@@ -130,13 +131,32 @@ class SettingsDialog(QDialog):
             keys.setAutoDefault(False)
             keys.clicked.connect(lambda: parent.show_keys())
             f.addRow(keys)
-        f.addRow(bb)
+        outer.addWidget(bb)  # fuera del scroll: Aplicar siempre a la vista
+        self.bb = bb
         self.apply_btn = bb.button(QDialogButtonBox.StandardButton.Ok)
         self.saved = self.result_settings()
-        for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged, self.subsize.currentIndexChanged, self.voices.toggled,
+        for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged, self.voices.toggled,
                     *(c.toggled for c in (self.auto, self.upd, self.eph, self.dl, self.delep, self.delse))):
             sig.connect(self.sync_apply)
         self.sync_apply()
+        self.fit()
+
+    def fit(self):
+        """Tan alta como su contenido, sin salirse de la pantalla (entonces aparece la barra de desplazamiento)."""
+        self.body.layout().activate()
+        area, m, hint = self.screen().availableGeometry(), self.layout().contentsMargins(), self.body.sizeHint()
+        bar = self.scroll.verticalScrollBar().sizeHint().width()
+        h = hint.height() + self.bb.sizeHint().height() + self.layout().spacing() + m.top() + m.bottom()
+        title = max(self.frameGeometry().height() - self.height(), 40)  # la barra de título aún no se sabe antes de mostrarse
+        self.resize(min(hint.width() + bar + m.left() + m.right(), area.width()), min(h, area.height() - title))
+        if self.isVisible():
+            over = self.frameGeometry().bottom() - area.bottom()
+            if over > 0:
+                self.move(self.x(), max(self.y() - over, area.top()))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.fit()
 
     def sync_apply(self):
         self.apply_btn.setEnabled(self.result_settings() != self.saved)
@@ -144,8 +164,7 @@ class SettingsDialog(QDialog):
     def show_adv(self, on):
         self.adv.setVisible(on)
         self.adv_btn.setText("Avanzado  ▾" if on else "Avanzado  ▸")
-        self.layout().activate()
-        self.adjustSize()
+        self.fit()
 
     def sync_dl(self):
         """Las opciones de descarga se ven siempre, pero en gris mientras no se active la descarga por adelantado."""
@@ -172,7 +191,7 @@ class SettingsDialog(QDialog):
                 "ephemeral": self.eph.isChecked(), "autoplay": self.auto.isChecked(), "check_updates": self.upd.isChecked(), "dl_enabled": self.dl.isChecked(),
                 "dl_ahead": self.ahead.value(), "del_episode": self.dl.isChecked() and self.delep.isChecked(), "del_series": self.dl.isChecked() and self.delse.isChecked(),
                 "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value(),
-                "sub_scale": self.subsize.currentData(), "clear_voices": self.voices.isChecked()}
+                "clear_voices": self.voices.isChecked()}
 
 
 # color de la app: acento, hover, brillo, texto de ayuda y tres fondos teñidos. STYLE está escrito en rojo y se traduce.
@@ -207,6 +226,8 @@ QSpinBox::up-button{subcontrol-origin:border;subcontrol-position:top right;width
 QSpinBox::down-button{subcontrol-origin:border;subcontrol-position:bottom right;width:24px;border-left:1px solid #33272c;border-bottom-right-radius:9px;background:#221b1e}
 QSpinBox::up-button:hover,QSpinBox::down-button:hover{background:#2f2429}
 QSpinBox::up-button:pressed,QSpinBox::down-button:pressed{background:#d7263d}
+QProgressBar{background:#1d171a;border:1px solid #33272c;border-radius:9px;text-align:center;color:white;font-weight:600}
+QProgressBar::chunk{background:#d7263d;border-radius:8px}
 QSpinBox::up-arrow{image:url(@UP@);width:10px;height:10px}
 QSpinBox::down-arrow{image:url(@DOWN@);width:10px;height:10px}
 QComboBox QAbstractItemView{background:#1d171a;border:1px solid #33272c;selection-background-color:#d7263d;outline:0}
@@ -471,8 +492,9 @@ class Player(QMainWindow):
         self.loads = 0          # ídem para listas: solo vale la última carga o búsqueda pedida
         self.airing = {}        # id de AniList -> episodios ya emitidos (solo series en emisión)
         self.airing_asked = set()
+        self.sched = {}         # slug de AnimeAV1 -> último episodio subido (página /horario)
+        self.tray = None
         self.pending_seek = 0   # ms a saltar cuando el vídeo arranque
-        self.subs_ready = False
         self.jobs = set()
         self.hist, self.search, self.want, self.cur_seen = config.load_history(), None, None, True
         self.cur, self.dlq, self.dl_busy, self.dl_stop, self.dl_info, self.trash = None, [], False, False, None, set()
@@ -578,6 +600,11 @@ class Player(QMainWindow):
         self.tabs.addTab(self.tree, "Recientes", "recent")
         self.tabs.addTab(dlpanel, "Descargas", "download")
         self.tabs.addTab(self.bmtree, "Marcadores", "bookmark")
+        self.schedtree = QTreeWidget()
+        self.schedtree.setHeaderHidden(True)
+        self.schedtree.setAccessibleName("Horario")
+        self.schedtree.itemDoubleClicked.connect(self.sched_open)
+        self.tabs.addTab(self.schedtree, "Horario", "calendar", "Qué días salen los episodios (★ = las que estás viendo)")
         self.side = QWidget()
         sl = QVBoxLayout(self.side)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -606,13 +633,8 @@ class Player(QMainWindow):
         self.quality = QComboBox()
         self.quality.setToolTip("Calidad")
         self.quality.activated.connect(self.pick_quality)
-        self.subs = QComboBox()
         self.quality.setPlaceholderText("Calidad")
-        self.subs.setPlaceholderText("Subs")
-        self.subs.setToolTip("Subtítulos aparte (si el episodio los trae; los grabados en el vídeo no aparecen aquí)")
-        self.subs.activated.connect(lambda: self.player.video_set_spu(self.subs.currentData()))
-        for c in (self.quality, self.subs):
-            c.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.quality.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.ctrl = QWidget()
         cv = QVBoxLayout(self.ctrl)
@@ -657,7 +679,7 @@ class Player(QMainWindow):
         vl.setToolTip("Volumen")
         self.vol.setFixedWidth(90)
         group(vl, self.vol)
-        for cb, w in ((self.speed, 66), (self.quality, 100), (self.subs, 90)):
+        for cb, w in ((self.speed, 66), (self.quality, 100)):
             cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(6)
             cb.setFixedWidth(w)
@@ -697,9 +719,9 @@ class Player(QMainWindow):
         split.setStretchFactor(1, 0)  # el panel lateral conserva su ancho; el vídeo se queda con lo que sobra
         split.setChildrenCollapsible(False)
         split.setHandleWidth(14)
-        self.side.setMinimumWidth(300)
+        self.side.setMinimumWidth(430)  # caben las cinco pestañas sin cortarse
         left.setMinimumWidth(360)
-        self.setMinimumSize(720, 480)
+        self.setMinimumSize(840, 480)
         self.ctrl.setObjectName("ctrl")
         root = QWidget()
         self.root_lay = rl = QVBoxLayout(root)
@@ -720,10 +742,23 @@ class Player(QMainWindow):
         self.skip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.skip.clicked.connect(self.skip_click)
         self.status = self.statusBar()
+        self.dlstrip = QFrame()  # descarga en curso: título y barra a todo el ancho, solo mientras descarga
+        dsl = QVBoxLayout(self.dlstrip)
+        dsl.setContentsMargins(0, 0, 0, 0)
+        dsl.setSpacing(4)
         self.dl_label = QLabel()
+        self.dl_label.setObjectName("head")
         self.dl_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.dl_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.dl_bar = QProgressBar()
+        self.dl_bar.setFixedHeight(22)
+        self.dl_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.dl_bar.setAccessibleName("Progreso de la descarga")
+        dsl.addWidget(self.dl_label)
+        dsl.addWidget(self.dl_bar)
+        self.dlstrip.hide()
+        rl.addWidget(self.dlstrip)
         self.sec_label = QLabel()
-        self.status.addPermanentWidget(self.dl_label)
         shield = QLabel()
         shield.setPixmap(ico("shield", "#9aa1b2").pixmap(16, 16))
         self.status.addPermanentWidget(shield)
@@ -737,7 +772,6 @@ class Player(QMainWindow):
                      ("Up", "↑", "Subir el volumen", lambda: self.vol.setValue(self.vol.value() + 5)),
                      ("Down", "↓", "Bajar el volumen", lambda: self.vol.setValue(self.vol.value() - 5)),
                      ("M", "M", "Silencio", lambda: self.player.audio_toggle_mute()),
-                     ("V", "V", "Cambiar de subtítulos", self.next_subs),
                      ("+", "+", "Más velocidad", lambda: self.step_speed(1)), ("-", "-", "Menos velocidad", lambda: self.step_speed(-1)),
                      ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir de pantalla completa o del buscador", self.escape),
                      ("Ctrl+L", "Ctrl + L", "Escribir en el buscador", self.focus_search), ("F1", "F1", "Ver estos atajos", self.show_keys))
@@ -746,7 +780,7 @@ class Player(QMainWindow):
 
         for w_, name in ((self.url, "Buscar un anime o pegar una dirección"), (self.sbox, "Buscar en esta web"), (self.video, "Vídeo"),
                          (self.slider, "Posición del vídeo"), (self.vol, "Volumen"), (self.speed, "Velocidad"), (self.quality, "Calidad"),
-                         (self.subs, "Subtítulos"), (self.home, "Seguir viendo"), (self.list, "Episodios"), (self.tree, "Recientes"),
+                         (self.home, "Seguir viendo"), (self.list, "Episodios"), (self.tree, "Recientes"),
                          (self.dltree, "Descargas"), (self.bmtree, "Marcadores")):
             w_.setAccessibleName(name)
 
@@ -762,6 +796,10 @@ class Player(QMainWindow):
         self.fill_dl()
         self.fill_bm()
         self.fill_home()
+        self.fill_sched()
+        QTimer.singleShot(2000, self.check_sched)
+        self.sched_timer = QTimer(self, interval=30 * 60_000, timeout=self.check_sched)
+        self.sched_timer.start()
         if self.st["geometry"]:
             self.restoreGeometry(QByteArray.fromBase64(self.st["geometry"].encode()))
         self.url.setText(config.load_resume().get("source", ""))  # lo último que viste, listo para Cargar
@@ -823,13 +861,6 @@ class Player(QMainWindow):
         self.speed.setCurrentIndex(i)
         self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[i])
         self.status.showMessage(f"Velocidad {self.speed.currentText()}", 2000)
-
-    def next_subs(self):
-        if not self.subs.isEnabled():
-            return self.status.showMessage("Este episodio no trae subtítulos aparte", 3000)
-        self.subs.setCurrentIndex((max(self.subs.currentIndex(), 0) + 1) % self.subs.count())  # sin elegir = el primero
-        self.player.video_set_spu(self.subs.currentData() if self.subs.currentData() is not None else -1)
-        self.status.showMessage(f"Subtítulos: {self.subs.currentText()}", 3000)
 
     def keys_text(self):
         return "\n".join(f"{shown}\t{what}" for _, shown, what, _ in self.keys)
@@ -995,23 +1026,14 @@ class Player(QMainWindow):
         self.quality.setCurrentIndex(min(qidx, len(qs) - 1))
         self.qbase = [q for q, _ in qs]
         media = self.inst.media_new(self.gw.register(url, ep.get("referer"))) if url.startswith("https://") else self.inst.media_new_path(url)
-        for _, sub in ep["subs"]:
-            try:
-                S.check_url(sub, self.st["allowlist"])
-                media.slaves_add(vlc.MediaSlaveType.subtitle, 4, self.gw.register(sub, sub=True))
-            except S.Blocked:
-                pass
         self.player.set_media(media)
         self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[self.speed.currentIndex()])
         self.run(S.probe_res, lambda res, t=token, n=min(qidx, len(qs) - 1): self.show_res(t, n, res), media.get_mrl() if url.startswith("https://") else url)
         go, self.go = self.go and self.stage.currentWidget() is self.video, False
-        self.hold = not go  # se abre el vídeo ya (barra, calidad y subtítulos usables) y se deja en pausa en el primer fotograma
+        self.hold = not go  # se abre el vídeo ya (barra y calidad usables) y se deja en pausa en el primer fotograma
         self.player.audio_set_mute(self.hold)
         self.player.play()
-        self.pending_seek, self.subs_ready = seek, False
-        self.subs.clear()
-        self.subs.addItem("Sin subtítulos aparte")
-        self.subs.setEnabled(False)
+        self.pending_seek = seek
         self.setWindowTitle(f"AnimeR — {ep['title']}")
         self.update_now()
         self.status.showMessage("Reproduciendo" if go else "Cargado, listo para reproducir", 4000)
@@ -1033,8 +1055,7 @@ class Player(QMainWindow):
         # Búfer solo en RAM (VLC no escribe caché de red a disco); sin red de metadatos ni biblioteca.
         args = ["--no-video-title-show", "--no-snapshot-preview", "--no-metadata-network-access",
                 "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
-        # el tamaño de los subtítulos solo lo respeta si se le da al arrancar (comprobado: por vídeo no hace nada)
-        return args + ([f"--sub-text-scale={self.st['sub_scale']}"] if self.st["sub_scale"] != 100 else [])
+        return args
 
     def pick_quality(self, q):
         """Cambia de idioma/servidor y lo recuerda para los siguientes episodios."""
@@ -1182,9 +1203,99 @@ class Player(QMainWindow):
         p.end()
         return QIcon(pm)
 
+    # --- Horario y avisos ---
+    @staticmethod
+    def slug(url):
+        m = re.search(r"animeav1\.com/media/([\w-]+)", url)
+        return m[1] if m else ""
+
+    def watched(self):
+        """{slug: número del último episodio que has abierto} de las series del historial."""
+        out = {}
+        for shows in self.hist.values():
+            for sh in shows.values():
+                slug = self.slug(self.series_of(sh))
+                nums = [int(n[1]) for url in sh["eps"] if (n := re.search(r"/(\d+)/?$", url))]
+                if slug and nums:
+                    out[slug] = max(nums + [out.get(slug, 0)])
+        return out
+
+    def check_sched(self):
+        self.run(S.schedule, self.got_sched, self.st, bad=lambda m: None)  # sin conexión: se reintenta en media hora
+
+    def got_sched(self, entries):
+        self.sched = {e["slug"]: e for e in entries}
+        news = []
+        for slug, last in self.watched().items():
+            e = self.sched.get(slug)
+            if not e or time.time() - e["ts"] > 14 * 86400:
+                continue
+            # subido después de la última vez que se miró y que aún no has abierto
+            if e["ts"] > self.st["sched_ts"] and e["n"] > last:
+                news.append(f"{e['title']}: episodio {e['n']}")
+        self.st["sched_ts"] = float(max([self.st["sched_ts"], *(e["ts"] for e in entries)]))
+        config.save_settings(self.st)
+        self.fill_sched()
+        self.fill_home()
+        if news:
+            self.notify("\n".join(news[:4]) + (f"\ny {len(news) - 4} más" if len(news) > 4 else ""))
+
+    def notify(self, text):
+        self.status.showMessage("Episodio nuevo — " + text.replace("\n", " · "), 30000)
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        if self.tray is None:
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip("AnimeR")
+            self.tray.activated.connect(self.show_sched)
+            self.tray.messageClicked.connect(self.show_sched)
+        self.tray.show()
+        self.tray.showMessage("AnimeR: episodio nuevo", text, self.windowIcon(), 15000)
+
+    def show_sched(self, *_):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.side.show()
+        self.side_on = True
+        self.tabs.setCurrentWidget(self.schedtree)
+
+    def fill_sched(self):
+        self.schedtree.clear()
+        recent = sorted((e for e in self.sched.values() if time.time() - e["ts"] < 14 * 86400),
+                        key=lambda e: time.localtime(e["ts"])[3:5])
+        if not recent:
+            return self.placeholder(self.schedtree, "Cargando el horario…\nSi no aparece, revisa la conexión.")
+        mine, es, today = self.watched(), QLocale("es_ES"), time.localtime().tm_wday
+        for k in range(7):
+            day = (today + k) % 7
+            rows = sorted((e for e in recent if time.localtime(e["ts"]).tm_wday == day), key=lambda e: e["slug"] not in mine)
+            if not rows:
+                continue
+            top = QTreeWidgetItem(self.schedtree, [("Hoy, " if k == 0 else "") + es.dayName(day + 1)])
+            for e in rows:
+                when = es.toString(QDateTime.fromSecsSinceEpoch(int(e["ts"])), "d MMM, HH:mm")
+                it = QTreeWidgetItem(top, [("★ " if e["slug"] in mine else "") + f"{time.strftime('%H:%M', time.localtime(e['ts']))}  {e['title']}"])
+                it.setToolTip(0, f"<p>{html.escape(e['title'])}<br>Episodio {e['n']}, subido el {when}<br>El siguiente suele salir una semana después.</p>")
+                it.setData(0, Qt.ItemDataRole.UserRole, e["slug"])
+                if e["slug"] in mine:
+                    f = it.font(0)
+                    f.setBold(True)
+                    it.setFont(0, f)
+            top.setExpanded(True)
+
+    def sched_open(self, it):
+        slug = it.data(0, Qt.ItemDataRole.UserRole)
+        if slug:
+            self.want, self.want_next = None, False
+            self.url.setText(f"https://animeav1.com/media/{slug}")
+            self.load()
+
     def new_episodes(self, group):
         """Cuántos episodios emitidos quedan por delante del último visto, en series que aún están en emisión."""
-        aired = next((self.airing[sh["aid"]] for _, _, sh in group if sh.get("aid") in self.airing), 0)
+        # lo ya subido a AnimeAV1 manda; para otras webs, lo emitido según AniList
+        aired = next((self.sched[s]["n"] for _, _, sh in group if (s := self.slug(self.series_of(sh))) in self.sched),
+                     next((self.airing[sh["aid"]] for _, _, sh in group if sh.get("aid") in self.airing), 0))
         seen = [int(n[1]) for _, _, sh in group for url, e in sh["eps"].items() if e.get("seen") and (n := re.search(r"(\d+)/?$", url))]
         return max(aired - max(seen), 0) if aired and seen else 0
 
@@ -1290,6 +1401,7 @@ class Player(QMainWindow):
         self.fill_list()
         self.fill_tree()
         self.fill_home()
+        self.fill_sched()
 
     def fill_list(self):
         row = self.i if self.on_list() else -1
@@ -1570,6 +1682,20 @@ class Player(QMainWindow):
         self.status.showMessage(f"Descarga fallida: {msg}", 10000)
         self.next_dl()  # tras cancelar la cola está vacía, salvo lo que se haya encolado después
 
+    def show_dl(self):
+        self.dlstrip.setVisible(self.dl_busy and not self.isFullScreen())
+        if not self.dl_busy:
+            return
+        n, size = self.dl_info or (0, 0)
+        queued = f"   ·   {len(self.dlq)} en cola" if self.dlq else ""
+        self.dl_label.setText(f"⬇  Descargando: {self.dl_cur['title']}{queued}")
+        self.dl_bar.setRange(0, 100 if size else 0)  # sin tamaño conocido: barra animada y los MB en el título
+        if not size and n:
+            self.dl_label.setText(f"{self.dl_label.text()}   ·   {n >> 20} MB")
+        if size:
+            self.dl_bar.setValue(min(n * 100 // size, 100))
+            self.dl_bar.setFormat(f"%p %  ({n >> 20} de {size >> 20} MB)")
+
     def dl_cancel(self):
         self.dlq.clear()
         self.dl_stop = True
@@ -1802,12 +1928,6 @@ class Player(QMainWindow):
                 self.hold = False
                 self.player.set_pause(1)
                 self.player.audio_set_mute(False)
-            if not self.subs_ready and self.player.video_get_spu_count() > 0:
-                self.subs_ready = True
-                self.subs.clear()
-                self.subs.setEnabled(True)
-                for sid, name in self.player.video_get_spu_description():
-                    self.subs.addItem(name.decode(errors="replace"), sid)
             if not self.cur_seen and self.player.get_position() > 0.9:
                 self.cur_seen = True
                 self.set_seen(self.cur, True)
@@ -1826,12 +1946,7 @@ class Player(QMainWindow):
         self.t_cur.setText(f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if n >= 3600 else f"{t // 60}:{t % 60:02d}")
         self.t_len.setText(f"{n // 3600}:{n % 3600 // 60:02d}:{n % 60:02d}" if n >= 3600 else f"{n // 60}:{n % 60:02d}")
         self.ticks += 1
-        if self.dl_busy and self.dl_info:
-            n, size = self.dl_info
-            self.dl_label.setText(f"Descargando {self.dl_cur['title']} {n * 100 // size}%" if size else f"Descargando {self.dl_cur['title']} {n >> 20} MB")
-            self.dl_label.setText(self.dl_label.text() + (f" (+{len(self.dlq)})" if self.dlq else ""))
-        elif not self.dl_busy:
-            self.dl_label.clear()
+        self.show_dl()
         n = self.proxy.count
         self.sec_label.setText(f"{n} bloqueadas" if n else "")
         self.sec_label.setToolTip("Conexiones bloqueadas por el proxy de filtrado:\n" + ("\n".join(f"{t}  {tg}  — {w}" for t, tg, w in list(self.proxy.blocked)[-12:]).replace("<", "‹") or "ninguna"))
@@ -1910,6 +2025,8 @@ class Player(QMainWindow):
         self.st.update(geometry=bytes(self.saveGeometry().toBase64()).decode(), volume=self.vol.value())
         config.save_settings(self.st)
         self.save_resume()
+        if self.tray:
+            self.tray.hide()
         self.proxy.close()
         self.gw.close()
         self.dl_cancel()

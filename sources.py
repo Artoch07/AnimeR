@@ -8,6 +8,7 @@ import json
 import ipaddress
 import os
 import re
+from datetime import datetime
 import shutil
 import socket
 import subprocess
@@ -332,6 +333,16 @@ def aired(st, ids):
     gql = "query($i:[Int]){Page(perPage:50){media(id_in:$i,type:ANIME,status:RELEASING){id nextAiringEpisode{episode}}}}"
     found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"i": ids}}).json()["data"]["Page"]["media"]
     return {m["id"]: m["nextAiringEpisode"]["episode"] - 1 for m in found if m.get("nextAiringEpisode")}
+
+
+def schedule(st):
+    """La página /horario de AnimeAV1: series en emisión con su último episodio subido y cuándo se subió."""
+    found = re.findall(r'\{id:\d+,title:("(?:[^"\\]|\\.)*"),synopsis:.*?slug:"([\w-]+)",startDate:.*?latestEpisode:(?:null|\{id:\d+,number:([\d.]+),createdAt:"([^"]+)"\})',
+                       _text(st, "https://animeav1.com/horario"), re.S)
+    out = [{"title": json.loads(t), "slug": slug, "n": int(float(n)), "ts": datetime.fromisoformat(c).timestamp()} for t, slug, n, c in found if n]
+    if not out:
+        raise ValueError("No se pudo leer el horario")
+    return out
 
 
 def search(st, action, field, query):

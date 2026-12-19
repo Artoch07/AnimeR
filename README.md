@@ -59,9 +59,10 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 ## Interfaz
 
 - **Portada**: las series en emisión muestran «+N nuevos» cuando hay episodios sin ver (se pregunta a AniList, una vez por sesión). Clic derecho en una tarjeta: seguir viendo, marcadores o quitarla de la portada.
-- Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad, subtítulos y volumen ya se pueden usar (⏯ para empezar).
+- **Horario y avisos**: la pestaña *Horario* muestra por días las series en emisión de AnimeAV1 (★ = las que estás viendo). Con AnimeR abierto, avisa en Windows cuando suben un episodio nuevo de las tuyas (se mira cada 30 minutos).
+- Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad y volumen ya se pueden usar (⏯ para empezar).
 - La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
 - Barra de tiempo ancha con tiempo al pasar el ratón, ±10 s, velocidad 0.75×–2×, resolución real en el selector de calidad.
-- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `V` subtítulos, `+`/`-` velocidad, `F` pantalla completa, `Ctrl+L` buscador.
-- **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, subtítulos aparte más grandes (al volver a abrir) y «Voces más claras».
+- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `+`/`-` velocidad, `F` pantalla completa, `Ctrl+L` buscador.
+- **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, «Voces más claras».
 - Se recuerdan el tamaño de la ventana, el volumen y la última opción idioma · servidor elegida (se aplica a los siguientes episodios si la tienen).

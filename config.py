@@ -47,7 +47,7 @@ DEFAULTS = {
     "max_file_gb": 4,      # tope por archivo
     "geometry": "",        # tamaño/posición de la ventana (se recuerda)
     "volume": 80,
-    "sub_scale": 100,      # tamaño de los subtítulos aparte, en %
+    "sched_ts": 0.0,       # hora de subida del episodio más reciente ya mirado (no repetir avisos)
     "clear_voices": False, # realza las voces y recoge los graves
     "color": "Rojo",       # color de la app (ver COLORS en app.py)
     "pref_q": "",          # última opción idioma · servidor elegida (se prefiere en los siguientes episodios)

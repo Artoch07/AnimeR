@@ -19,6 +19,7 @@ SVG = {
     "refresh": '<path d="M20 11a8 8 0 0 0-14.5-3.5M4 13a8 8 0 0 0 14.5 3.500M5 3v5h5M19 21v-5h-5"/>',
     "episodes": '<rect x="3" y="6.5" width="18" height="14" rx="3.5"/><path d="M8.5 2.5L12 6.5l3.500-4"/>' + f'<path {F} d="M10 10.5v6l5-3z"/>',
     "recent": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.3l3.5 2"/>',
+    "calendar": '<rect x="4" y="5.5" width="16" height="15" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
     "bookmark": '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/><path d="M9.5 8.5h5"/>',
     "folder": '<path d="M3 6.5a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "move": '<path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M14 10l6-6M14.5 4H20v5.5"/>',

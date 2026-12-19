@@ -192,23 +192,17 @@ for key, mod, index in ((Qt.Key.Key_Plus, Qt.KeyboardModifier.NoModifier, 2), (Q
                         (Qt.Key.Key_Minus, Qt.KeyboardModifier.NoModifier, 2), (Qt.Key.Key_Minus, Qt.KeyboardModifier.KeypadModifier, 1)):
     QTest.keyClick(w, key, mod)
     check(f"velocidad por teclado ({key.name}, {mod.name})", w.speed.currentIndex() == index)
-w.subs.clear()
-for i, name in enumerate(("Sin subtítulos aparte", "Español")):
-    w.subs.addItem(name, i - 1)
-w.subs.setEnabled(True)
-QTest.keyClick(w, Qt.Key.Key_V)
-check("subtítulos por teclado", w.subs.currentText() == "Español")
 QTest.keyClick(w, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
 check("Ctrl+L va al buscador", w.url.hasFocus())
 QTest.keyClick(w.url, Qt.Key.Key_Escape)
 check("Esc sale del buscador", not w.url.hasFocus())
-w.st.update(sub_scale=100, clear_voices=False)
+w.st.update(clear_voices=False)
 w.apply_voices()
-check("sin ajustes no se toca nada", not any("sub-text" in x for x in w.vlc_args()) and w.player.set_equalizer.call_args.args == (None,))
-w.st.update(sub_scale=175, clear_voices=True)
+check("sin ajustes no se toca nada", w.player.set_equalizer.call_args.args == (None,))
+w.st.update(clear_voices=True)
 w.apply_voices()
-check("subtítulos grandes y voces claras", "--sub-text-scale=175" in w.vlc_args() and w.player.set_equalizer.call_args.args[0] is not None)
-w.st.update(sub_scale=100, clear_voices=False)
+check("voces claras", w.player.set_equalizer.call_args.args[0] is not None)
+w.st.update(clear_voices=False)
 
 # portada: el logo pausa y enseña tus series sin controles; otra pulsación vuelve al vídeo
 w.cur = eps()[0]
@@ -315,6 +309,17 @@ check("aplicar apagado al deshacer el cambio", not d.apply_btn.isEnabled())
 d.auto.toggle()
 d.apply_btn.click()
 check("aplicar guarda y no cierra", len(got) == 1 and d.isVisible() and not d.apply_btn.isEnabled())
+area = d.screen().availableGeometry()
+d.move(area.left(), area.bottom() - 200)
+d.adv_btn.setChecked(True)
+qt.processEvents()
+check("avanzado abierto no se sale de la pantalla", area.top() <= d.frameGeometry().top() and d.frameGeometry().bottom() <= area.bottom())
+from PyQt6.QtCore import QRect
+real_screen, d.screen = d.screen, lambda: MagicMock(availableGeometry=lambda: QRect(0, 0, 800, 500))
+d.fit()
+qt.processEvents()
+check("en una pantalla baja se desplaza y Aplicar sigue a la vista", d.frameGeometry().bottom() <= 499 and d.scroll.verticalScrollBar().maximum() > 0 and d.rect().contains(d.bb.geometry()))
+d.screen = real_screen
 d.close()
 
 # índice antiguo sin "size"
@@ -355,11 +360,46 @@ check("el reintento no salta a otra lista", len(bads) == n and not w.loading)
 
 # episodios nuevos: solo en emisión y contando desde el último visto
 w.run = lambda *a, **k: None
-g = [("a.com", "X", {"aid": 5, "eps": {"https://a.com/media/x/2": {"seen": True}, "https://a.com/media/x/3": {"seen": False}}})]
+g = [("a.com", "X", {"aid": 5, "url": "https://a.com/media/x/3", "eps": {"https://a.com/media/x/2": {"seen": True}, "https://a.com/media/x/3": {"seen": False}}})]
 w.airing = {5: 4}
 check("2 episodios sin ver ya emitidos", w.new_episodes(g) == 2)
 w.airing = {}
 check("serie terminada: sin aviso", w.new_episodes(g) == 0)
+
+# horario: cada episodio subido se avisa una sola vez, también tras volver a abrir
+import time
+notes = []
+w.notify = notes.append
+w.hist = {"animeav1.com": {"X": {"url": "https://animeav1.com/media/x/3", "eps": {"https://animeav1.com/media/x/3": {"seen": True, "title": "t"}}}}}
+now = time.time()
+ep = lambda n: [{"title": "X", "slug": "x", "n": n, "ts": now + n}, {"title": "Otra", "slug": "y", "n": 9, "ts": now}]
+w.sched, w.st["sched_ts"] = {}, 0.0
+w.got_sched(ep(4))
+check("aviso solo de tus series", notes == ["X: episodio 4"])
+w.got_sched(ep(4))
+check("sin episodio nuevo no repite", len(notes) == 1)
+w.got_sched(ep(5))
+check("avisa del recién subido", notes[-1] == "X: episodio 5")
+w.sched, w.st = {}, config.load_settings()
+w.got_sched(ep(5))
+check("al volver a abrir no repite el aviso", len(notes) == 2)
+check("la portada cuenta lo subido", w.new_episodes(w.groups()[0]) == 2)
+top = w.schedtree.topLevelItem(0)
+check("horario de hoy con la tuya marcada primero", top.text(0).startswith("Hoy") and top.child(0).text(0).startswith("★") and top.childCount() == 2)
+page = '{id:1,title:"A \\"b\\"",synopsis:"s",slug:"a-b",startDate:"2026-10-07",latestEpisode:{id:2,number:11,createdAt:"2026-12-15T15:52:30.270687+00:00"}}'
+real_text, S._text = S._text, lambda *a, **k: page
+got_page = S.schedule(w.st)
+S._text = real_text
+check("se lee la página del horario", [(e["title"], e["slug"], e["n"]) for e in got_page] == [('A "b"', "a-b", 11)])
+w.sched = {}
+
+# descarga: barra visible solo mientras descarga
+w.dl_busy, w.dl_cur, w.dl_info, w.dlq = True, {"title": "Ep 1"}, (50 << 20, 200 << 20), [{}]
+w.show_dl()
+check("barra de descarga", not w.dlstrip.isHidden() and w.dl_bar.value() == 25 and "1 en cola" in w.dl_label.text())
+w.dl_busy, w.dlq = False, []
+w.show_dl()
+check("sin descarga no hay barra", w.dlstrip.isHidden())
 
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
