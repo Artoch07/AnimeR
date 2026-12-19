@@ -536,7 +536,15 @@ w.dl_busy, w.dl_cur = True, dict(half)
 w.dl_fail("Ningún servidor funcionó\nA: 404")
 w.err_btn.click()
 clip = QApplication.clipboard().text()
-check("copiar el error", not w.err_btn.isHidden() and half["html"] in clip and "A: 404" in clip and "Descarga fallida" in clip)
+check("copiar el error", w.err_btn.isHidden() and half["html"] in clip and "A: 404" in clip and "Descarga fallida" in clip)
+w.report("Ningún servidor funcionó", "x", half["html"])
+w.dl_busy, w.dl_cur, w.dl_info = True, {"title": "otro", "html": "https://animeav1.com/media/o/1"}, None
+w.show_dl()
+check("el aviso sigue si se descarga otra cosa", not w.err_btn.isHidden())
+w.dl_cur = dict(half)
+w.show_dl()
+check("el aviso se quita al descargar ese episodio", w.err_btn.isHidden())
+w.dl_busy = False
 w.drop_pending(list(w.failed))
 
 # Mega y HLS se pueden elegir en «Calidad»: descargan y luego se reproducen
@@ -563,6 +571,52 @@ w.pick_quality(0)
 check("y elegir Mega lo descarga", w.dl_busy and w.dl_cur["via"][0] == "Mega")
 w.dl_busy, w.play_when_ready, w.eps, w.cur = False, None, [], None
 lib.save_pending([])
+
+# estado visible en episodios, inicio vacío y catálogo que carga solo
+w.run = lambda *a, **k: None
+w.hist = {"animeav1.com": {"X": {"url": "https://animeav1.com/media/x/1", "eps": {"https://animeav1.com/media/x/1": {"title": "Episodio 1", "seen": False, "ms": 600000, "len": 1200000}}}}}
+w.eps = [{"title": "Episodio 1", "show": "X", "html": "https://animeav1.com/media/x/1", "cover": "https://cdn.animeav1.com/covers/44.jpg", "qualities": None, "subs": []}]
+w.fill_list()
+check("se ve dónde te quedaste", w.list.item(0).text() == "Episodio 1\nTe quedaste en 10:00")
+w.hist, w.eps = {}, []
+lib._save({})
+w.fill_home()
+check("inicio vacío invita al catálogo", not w.empty.isHidden() and w.home.count() == 0)
+asked = []
+w.run = lambda fn, ok, *a, bad=None: asked.append((ok, a))
+w.reload_catalog()
+asked[-1][0](([{"title": f"A{n}", "synopsis": "", "url": "u", "cover": ""} for n in range(20)], 3))
+w.stage.setCurrentWidget(w.catpage)
+w.show()
+qt.processEvents()
+w.cat.verticalScrollBar().setValue(w.cat.verticalScrollBar().maximum())
+check("al bajar pide la siguiente página sola", asked[-1][1][1] == 2)
+w.stage.setCurrentWidget(w.home)
+
+# botón continuar: el primero sin terminar
+lst = [{"title": f"Episodio {n}", "show": "X", "html": f"https://animeav1.com/media/x/{n}", "qualities": None, "subs": []} for n in (1, 2, 3)]
+w.run = lambda *a, **k: None
+w.hist = {"animeav1.com": {"X": {"url": lst[0]["html"], "eps": {lst[0]["html"]: {"title": "Episodio 1", "seen": True}}}}}
+w.eps = lst
+w.fill_list()
+check("continuar apunta al siguiente del visto", w.resume_at == (1, 0) and w.resume_btn.text() == "▶  Continuar: Episodio 2")
+w.hist = {}
+w.fill_list()
+check("serie nueva: empezar", w.resume_btn.text() == "▶  Empezar: Episodio 1")
+w.eps = []
+w.fill_list()
+check("sin episodios no hay botón", w.resume_btn.isHidden())
+
+# imágenes: de 12 en 12
+asked = []
+w.run = lambda fn, ok, *a, bad=None: asked.append(ok)
+w.covers, w.img_queue, w.img_active = {}, [], 0
+for n in range(16):
+    w.icon(f"https://cdn.animeav1.com/covers/{n}.jpg")
+check("como mucho 12 descargas a la vez", len(asked) == 12 and len(w.img_queue) == 4)
+asked[0](b"datos")
+check("al acabar una entra otra", len(asked) == 13)
+w.img_queue, w.img_active, w.covers = [], 0, {}
 
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
