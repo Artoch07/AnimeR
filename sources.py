@@ -345,6 +345,19 @@ def schedule(st):
     return out
 
 
+def catalog(st, page=1, search="", genre="", order=""):
+    """Una página (20 series) de /catalogo de AnimeAV1: (series, total de páginas)."""
+    params = {k: v for k, v in (("page", page), ("search", search), ("genre", genre), ("order", order)) if v}
+    text = _text(st, "https://animeav1.com/catalogo", params)
+    s = r'"(?:[^"\\]|\\.)*"'
+    found = re.findall(rf'\{{id:"(\d+)",title:({s}),synopsis:(?:({s})|null),categoryId:[^,]+,slug:"([\w-]+)"', text)
+    pages = re.search(r"totalPages:(\d+)", text)
+    if not pages:
+        raise ValueError("No se pudo leer el catálogo")
+    return [{"title": json.loads(t), "synopsis": json.loads(d) if d else "", "url": f"https://animeav1.com/media/{slug}",
+             "cover": f"https://cdn.animeav1.com/covers/{i}.jpg"} for i, t, d, slug in found], int(pages[1])
+
+
 def search(st, action, field, query):
     """Busca lo escrito y, además, los otros nombres de la serie (español/inglés/romaji); une los resultados sin repetir."""
     res = Eps()
@@ -525,54 +538,92 @@ def _room(st, size):
     return used, cap
 
 
+def part_files(stem):
+    """El trozo ya descargado y el tamaño que debe tener el archivo entero."""
+    return stem.with_name(stem.name + ".part"), stem.with_name(stem.name + ".part.size")
+
+
 def download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
+    try:
+        return _download(st, url, dest, referer, stop, on_bytes)
+    except Exception:
+        if not dest:  # descarga en cuarentena: nadie la va a reanudar, no se deja el trozo
+            for p in part_files(config.DOWNLOADS / hashlib.sha1(url.encode()).hexdigest()[:16]):
+                p.unlink(missing_ok=True)
+        raise
+
+
+def _download(st, url, dest=None, referer=None, stop=None, on_bytes=None):
     """Descarga con extensión permitida, tope de tamaño/tiempo/espacio, firma y verificación con ffprobe.
     Sin `dest` va a la cuarentena (nombre por hash); con `dest` (ruta sin extensión) a la biblioteca."""
     config.DOWNLOADS.mkdir(parents=True, exist_ok=True)
     stem = Path(dest) if dest else config.DOWNLOADS / hashlib.sha1(url.encode()).hexdigest()[:16]
     stem.parent.mkdir(parents=True, exist_ok=True)
-    part = stem.with_name(stem.name + ".part")
+    part, meta = part_files(stem)
     try:
-        with fetch(st, url, stream=True, referer=referer) as r:
-            name = urlparse(r.url).path
-            m = re.search(r'filename="?([^";]+)', r.headers.get("Content-Disposition", ""))
-            ext = os.path.splitext(name)[1].lower() or (os.path.splitext(m.group(1))[1].lower() if m else "")
-            if ext not in MAGIC:
-                raise Blocked(f"Tipo de archivo no permitido: {ext or '(sin extensión)'}")
-            final = stem.with_name(stem.name + ext)
-            if final.exists():  # ya descargado: se revalida igualmente
-                verify_media(final, ext)
-                return str(final)
-            size = int(r.headers.get("Content-Length") or 0)
-            fcap = st["max_file_gb"] << 30
-            if size > fcap:
-                raise Limit("file", size, f"El archivo pesa {size / 2**30:.1f} GB y el límite por archivo es {st['max_file_gb']} GB")
-            used, cap = _room(st, size)
-            n, t0 = 0, time.monotonic()
-            with open(part, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    n += len(chunk)
-                    if n > fcap:
-                        raise Limit("file", n, f"El archivo supera el límite por archivo de {st['max_file_gb']} GB")
-                    if used + n > cap:
-                        raise Limit("total", used + n, f"Se ha alcanzado el límite total de {st['max_total_gb']} GB")
-                    if time.monotonic() - t0 > MAX_SECONDS:
-                        raise Blocked("Descarga demasiado lenta (>4 h)")
-                    if stop and stop():
-                        raise Blocked("Cancelado")
-                    if on_bytes:
-                        on_bytes(n, size)
-                    f.write(chunk)
+        have, want = part.stat().st_size, int(meta.read_text())
+    except (OSError, ValueError):
+        have, want = 0, 0
+    r = None
+    if 0 < have < want:  # quedó a medias: se pide solo lo que falta
+        try:
+            r = fetch(st, url, stream=True, referer=referer, headers={"Range": f"bytes={have}-"})
+        except requests.HTTPError:
+            pass
+        # otro archivo (otro servidor) o un servidor que no sabe reanudar: se empieza de cero
+        if r is not None and not (r.status_code == 206 and r.headers.get("Content-Range", "").startswith(f"bytes {have}-") and r.headers["Content-Range"].endswith(f"/{want}")):
+            r.close()
+            r = None
+    if r is None:
+        have = 0
+        r = fetch(st, url, stream=True, referer=referer)
+    with r:
+        name = urlparse(r.url).path
+        m = re.search(r'filename="?([^";]+)', r.headers.get("Content-Disposition", ""))
+        ext = os.path.splitext(name)[1].lower() or (os.path.splitext(m.group(1))[1].lower() if m else "")
+        if ext not in MAGIC:
+            raise Blocked(f"Tipo de archivo no permitido: {ext or '(sin extensión)'}")
+        final = stem.with_name(stem.name + ext)
+        if final.exists():  # ya descargado: se revalida igualmente
+            verify_media(final, ext)
+            return str(final)
+        size = want if have else int(r.headers.get("Content-Length") or 0)
+        fcap = st["max_file_gb"] << 30
+        if size > fcap:
+            raise Limit("file", size, f"El archivo pesa {size / 2**30:.1f} GB y el límite por archivo es {st['max_file_gb']} GB")
+        used, cap = _room(st, size)
+        meta.write_text(str(size))
+        n, t0 = have, time.monotonic()
+        with open(part, "ab" if have else "wb") as f:  # si algo falla el trozo se queda, para seguir luego
+            for chunk in r.iter_content(1 << 20):
+                n += len(chunk)
+                if n > fcap:
+                    raise Limit("file", n, f"El archivo supera el límite por archivo de {st['max_file_gb']} GB")
+                if used + n > cap:
+                    raise Limit("total", used + n, f"Se ha alcanzado el límite total de {st['max_total_gb']} GB")
+                if time.monotonic() - t0 > MAX_SECONDS:
+                    raise Blocked("Descarga demasiado lenta (>4 h)")
+                if stop and stop():
+                    raise Blocked("Cancelado")
+                if on_bytes:
+                    on_bytes(n, size)
+                f.write(chunk)
+        if size and n < size:
+            raise Blocked("La descarga se cortó")
+    try:
         off, sig = MAGIC[ext]
         with open(part, "rb") as f:
             if f.read(16)[off:off + len(sig)] != sig:
                 raise Blocked("El archivo descargado no es un vídeo válido")
         verify_media(part, ext)
-        part.replace(final)
-        _mark_web(final, r.url, referer)
-        return str(final)
-    finally:
+    except Blocked:  # entero pero inservible: no se reanuda
         part.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+        raise
+    part.replace(final)
+    meta.unlink(missing_ok=True)
+    _mark_web(final, r.url, referer)
+    return str(final)
 
 
 # ---------------- API pública ----------------

@@ -110,6 +110,26 @@ def mark_web(path, url, referer=None):
             pass
 
 
+def load_pending():
+    """Episodios cuya descarga no terminó (solo los que tienen forma de episodio)."""
+    try:
+        data = json.loads((config.DIR / "pending.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [e for e in (data if isinstance(data, list) else []) if isinstance(e, dict) and isinstance(e.get("title"), str)
+            and isinstance(key(e), str) and isinstance(e.get("subs"), list) and isinstance(e.get("show") or "", str)
+            and (e.get("qualities") is None or isinstance(e["qualities"], list))]
+
+
+def save_pending(eps):
+    p = config.DIR / "pending.json"
+    if not eps:
+        return p.unlink(missing_ok=True)
+    config.DIR.mkdir(exist_ok=True)
+    # las direcciones de vídeo caducan: si el episodio se puede volver a resolver desde su página, no se guardan
+    p.write_text(json.dumps([{**e, "qualities": None, "subs": []} if e.get("html") or e.get("page") else e for e in eps], ensure_ascii=False), encoding="utf-8")
+
+
 def move_out(k, dest_dir):
     """Saca un episodio de la biblioteca a otra carpeta (<dest>/<serie>/archivo) y deja de gestionarlo. Devuelve la nueva ruta."""
     e = entries().get(k)

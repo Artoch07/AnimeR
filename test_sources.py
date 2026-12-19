@@ -83,6 +83,46 @@ S._check_dns("https://192.168.1.5/x", "")  # IP literal autorizada por la allowl
 S.socket.getaddrinfo = _g
 # --- verificación de vídeo (ffprobe) ---
 import os, shutil, subprocess, tempfile
+# descarga cortada: el trozo se queda y la siguiente pide solo lo que falta
+def resume_check():
+    import config
+    from pathlib import Path
+    class R:
+        def __init__(self, data, code, headers):
+            self.data, self.status_code, self.headers, self.url = data, code, headers, "https://h.com/v.mp4"
+        def iter_content(self, n):
+            yield self.data
+        def close(self):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+    whole = b"\0\0\0\x18ftypmp42" + b"x" * 100
+    asked = []
+    def fake(st, url, headers=None, **k):
+        asked.append((headers or {}).get("Range"))
+        if headers:
+            have = int(headers["Range"][6:-1])
+            return R(whole[have:], 206, {"Content-Range": f"bytes {have}-{len(whole) - 1}/{len(whole)}"})
+        return R(whole[:40], 200, {"Content-Length": str(len(whole))})
+    old = S.fetch, S.verify_media, config.DOWNLOADS
+    S.fetch, S.verify_media, config.DOWNLOADS = fake, lambda *a: None, Path(tempfile.mkdtemp())
+    st, stem = {"max_file_gb": 1, "max_total_gb": 1, "allowlist": []}, config.DOWNLOADS / "ep"
+    try:
+        try:
+            S.download(st, "https://h.com/v.mp4", stem)
+            raise AssertionError("debió fallar")
+        except S.Blocked:
+            pass
+        assert S.part_files(stem)[0].stat().st_size == 40
+        out = S.download(st, "https://h.com/v.mp4", stem)
+        assert Path(out).read_bytes() == whole and asked == [None, "bytes=40-"] and not any(p.exists() for p in S.part_files(stem))
+    finally:
+        S.fetch, S.verify_media, config.DOWNLOADS = old
+
+
+resume_check()
 if shutil.which("ffmpeg") and shutil.which("ffprobe"):
     d = tempfile.mkdtemp()
     ok = os.path.join(d, "ok.mp4")

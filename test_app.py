@@ -124,6 +124,7 @@ w.loading = False
 w.save_resume()
 check("ver una descarga no pisa la reanudación", config.load_resume().get("ms") == 123000)
 
+lib._save({})  # sin descargas sueltas en la portada
 # continuar viendo: una tarjeta por serie, y cada serie recuerda su minuto
 w.hist = {"animeav1.com": {
     "A": {"url": "https://animeav1.com/media/a/2", "series": "https://animeav1.com/media/a", "cover": "", "ts": 2,
@@ -396,7 +397,7 @@ w.sched = {}
 # descarga: barra visible solo mientras descarga
 w.dl_busy, w.dl_cur, w.dl_info, w.dlq = True, {"title": "Ep 1"}, (50 << 20, 200 << 20), [{}]
 w.show_dl()
-check("barra de descarga", not w.dlstrip.isHidden() and w.dl_bar.value() == 25 and "1 en cola" in w.dl_label.text())
+check("barra de descarga", not w.dlstrip.isHidden() and w.dl_bar.value() == 25 and w.dl_pct.text() == "25 %" and "1 en cola" in w.dl_sub.text())
 w.dl_busy, w.dlq = False, []
 w.show_dl()
 check("sin descarga no hay barra", w.dlstrip.isHidden())
@@ -410,6 +411,124 @@ check("episodios con miniatura apaisada", not w.list.item(0).icon().isNull() and
 w.got_sched([{"title": "X", "slug": "x", "n": 3, "ts": time.time(), "cover": ep1["cover"]}])
 check("horario con portada", not w.schedtree.topLevelItem(0).child(0).icon(0).isNull())
 w.sched, w.eps = {}, []
+
+# descargas sin terminar: se guardan, se recuperan al reabrir y se pueden borrar
+half = {"title": "Episodio 9", "show": "Z", "html": "https://animeav1.com/media/z/9", "qualities": [("a", "u")], "subs": []}
+w.dlq, w.dl_busy, w.failed, w.closing, w.st["ephemeral"] = [], False, [], False, False
+w.run = lambda *a, **k: None
+w.enqueue(dict(half))
+check("lo que se descarga queda apuntado", [e["title"] for e in lib.load_pending()] == ["Episodio 9"] and lib.load_pending()[0]["qualities"] is None)
+w.dl_fail("se cortó la red")
+check("un fallo lo deja pendiente", not w.dl_busy and len(w.failed) == 1 and len(lib.load_pending()) == 1)
+w.resume_pending(list(w.failed))
+check("continuar lo vuelve a descargar", w.dl_busy and not w.failed and len(lib.load_pending()) == 1)
+w.dl_fail("x")
+lib.save_pending([{"title": "yt", "page": "https://youtube.com/watch?v=x", "qualities": [["a", "u"]], "subs": []}])
+check("tampoco se guarda la dirección de YouTube", lib.load_pending()[0]["qualities"] is None)
+lib.save_pending([half])
+part, meta = S.part_files(lib.dest(half))
+part.parent.mkdir(parents=True, exist_ok=True)
+part.write_bytes(b"1"); meta.write_text("9")
+w.drop_pending(list(w.failed))
+assert not part.exists()
+w.failed = [dict(half)]
+part.parent.mkdir(parents=True, exist_ok=True)
+part.write_bytes(b"1")
+asked, real_exec = [], A.QMessageBox.exec
+A.QMessageBox.exec = lambda box: asked.append(box.text())
+with open(part, "ab"):
+    w.offer_pending()
+check("no pregunta mientras otra ventana lo descarga", asked == [] or sys.platform != "win32")
+asked.clear()
+w.offer_pending()
+check("al abrir pregunta por lo que quedó a medias", len(asked) == 1 and "Episodio 9" in asked[0] and len(w.failed) == 1)
+A.QMessageBox.exec = real_exec
+with open(part, "ab"):
+    w.drop_pending(list(w.failed))  # archivo aún abierto: no puede reventar
+w.trash_try()
+check("borrado aplazado hasta que se suelta", not part.exists())
+check("borrar quita el trozo y la nota", not part.exists() and not meta.exists() and lib.load_pending() == [])
+
+# cancelar a propósito borra el trozo y no lo vuelve a ofrecer
+w.dlq, w.dl_busy, w.failed, w.closing = [], False, [], False
+w.run = lambda *a, **k: None
+w.enqueue(dict(half))
+part.parent.mkdir(parents=True, exist_ok=True)
+part.write_bytes(b"1")
+w.dl_cancel()
+w.dl_fail("Blocked: Cancelado")
+check("cancelar no deja nada pendiente", not part.exists() and w.failed == [] and lib.load_pending() == [])
+
+# descargado: se abre desde el inicio sin conexión
+video = config.DOWNLOADS / "Z" / "Episodio 9.mp4"
+video.parent.mkdir(parents=True, exist_ok=True)
+video.write_bytes(b"v")
+lib.add(half, str(video), "0")
+w.hist = {}
+w.fill_home()
+check("serie solo descargada sale en inicio", w.home.count() == 1 and w.home.item(0).data(Qt.ItemDataRole.UserRole) == ("", "Z"))
+sh = {"url": "https://animeav1.com/media/z/8", "eps": {"https://animeav1.com/media/z/8": {"seen": True, "title": "Episodio 8"}}}
+w.hist = {"animeav1.com": {"Z": sh}}
+check("toca el siguiente y está descargado", w.next_local(sh) == ("Z", half["html"]))
+opened = []
+real_local, w.open_local = w.open_local, lambda *a: opened.append(a)
+w.fill_home()
+w.home_open(w.home.item(0))
+check("un clic abre el archivo local", opened == [("Z", half["html"])] and w.home.count() == 1)
+w.open_local = real_local
+lib.forget(lib.key(half))
+video.unlink()
+w.hist = {}
+
+# catálogo: se abre desde el inicio, pagina y abre la serie al pulsar
+asked = []
+w.run = lambda fn, ok, *a, bad=None: asked.append((fn, ok, a))
+card = lambda n: {"title": f"A{n}", "synopsis": "s", "url": f"https://animeav1.com/media/a{n}", "cover": ""}
+w.stage.setCurrentWidget(w.home)
+w.show_catalog()
+asked[-1][1](([card(1), card(2)], 2))
+check("el catálogo sale en la zona de inicio", w.stage.currentWidget() is w.catpage and w.cat.count() == 2 and not w.cat_more.isHidden() and w.ctrl.isHidden())
+w.more_catalog()
+asked[-1][1](([card(3)], 2))
+check("cargar más añade la siguiente página", asked[-1][2][1] == 2 and w.cat.count() == 3 and w.cat_more.isHidden())
+w.reload_catalog()
+old = asked[-1][1]
+w.cat_search.setText("x")
+w.reload_catalog()
+old(([card(9)], 1))
+check("una respuesta vieja del catálogo se descarta", w.cat.count() == 0 and asked[-1][2][2] == "x")
+asked[-1][1](([card(4)], 1))
+real_load, w.load = w.load, lambda: None
+w.cat_open(w.cat.item(0))
+check("pulsar una portada carga la serie", w.url.text() == "https://animeav1.com/media/a4")
+w.load = real_load
+w.stage.setCurrentWidget(w.home)
+page = 'results:[{id:"7",title:"A \\"b\\"",synopsis:null,categoryId:1,slug:"a-b",category:a}],pagination:{totalPages:3}'
+real_text, S._text = S._text, lambda *a, **k: page
+items, pages = S.catalog(w.st)
+S._text = real_text
+check("se lee la página del catálogo", pages == 3 and [(e["title"], e["url"], e["cover"]) for e in items] == [('A "b"', "https://animeav1.com/media/a-b", "https://cdn.animeav1.com/covers/7.jpg")])
+
+# borrar al terminar no depende de la descarga por adelantado
+d = A.SettingsDialog({**w.st, "dl_enabled": False, "del_episode": True, "del_series": True}, w)
+r = d.result_settings()
+check("borrar al terminar sin descarga por adelantado", d.delep.isEnabled() and d.delse.isEnabled() and r["del_episode"] and r["del_series"] and not d.ahead.isEnabled())
+w.st.update(del_series=True, del_episode=False)
+dropped = []
+real_drop_show, w.drop_show = w.drop_show, dropped.append
+local = lambda n: {"title": f"Episodio {n}", "show": "L", "key": f"https://animeav1.com/media/l/{n}", "html": f"https://animeav1.com/media/l/{n}", "qualities": None, "subs": []}
+w.hist, w.run = {}, lambda *a, **k: None
+w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Playing, 0.95
+w.eps = [local(1), local(2)]
+w.play(1)
+w.tick()
+check("desde el PC no borra lo que no has visto", dropped == [])
+w.set_seen(w.eps[0], True)
+w.cur_seen = False
+w.tick()
+check("con todo lo descargado visto, borra la serie", dropped == ["L"])
+w.drop_show, w.st["del_series"], w.hist, w.eps = real_drop_show, False, {}, []
+w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Paused, 0.5
 
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}

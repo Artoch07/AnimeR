@@ -59,6 +59,8 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 ## Interfaz
 
 - **Portada**: las series en emisión muestran «+N nuevos» cuando hay episodios sin ver (se pregunta a AniList, una vez por sesión). Clic derecho en una tarjeta: seguir viendo, marcadores o quitarla de la portada.
+- **Catálogo**: en la pantalla de inicio, al lado de *Seguir viendo*, para explorar animes por género, orden o nombre.
+- **Descargas a medias**: si se cierra AnimeR o falla la conexión, al volver a abrir pregunta si continuar desde donde se quedó o borrarlo.
 - **Horario y avisos**: la pestaña *Horario* muestra por días las series en emisión de AnimeAV1 (★ = las que estás viendo). Con AnimeR abierto, avisa en Windows cuando suben un episodio nuevo de las tuyas (se mira cada 30 minutos).
 - Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad y volumen ya se pueden usar (⏯ para empezar).
 - La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
