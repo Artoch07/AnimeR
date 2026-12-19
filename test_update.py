@@ -8,4 +8,15 @@ for bad in ("http://github.com/x", "https://evil.com/Artoch07/AnimeR/releases/do
         raise SystemExit(f"FALLO: aceptó {bad}")
     except ValueError:
         pass
+# limpieza: borra los sobrantes y, si uno está ocupado, arranca igual
+import sys, tempfile
+from pathlib import Path
+d = Path(tempfile.mkdtemp())
+exe, U.FROZEN, sys.platform = sys.executable, True, "win32"
+sys.executable = str(d / "AnimeR.exe")
+(d / "AnimeR.new").write_bytes(b"x")
+(d / "AnimeR.old").mkdir()  # no se puede borrar con unlink: hace de archivo ocupado
+U.cleanup()
+assert not (d / "AnimeR.new").exists()
+sys.executable = exe
 print("OK")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-VERSION = "1.1.0"  # lo sube release.bat; es la única copia
+VERSION = "1.1.1"  # lo sube release.bat; es la única copia
 REPO = "Artoch07/AnimeR"
 ASSET = {"win32": "AnimeR-windows.exe", "darwin": "AnimeR-macos.zip"}.get(sys.platform)
 PREFIX = f"https://github.com/{REPO}/releases/download/"
@@ -82,7 +82,11 @@ def apply(staged):
         old = exe.with_suffix(".old")
         old.unlink(missing_ok=True)
         os.replace(exe, old)  # Windows permite renombrar un .exe en ejecución, no sobrescribirlo
-        os.replace(staged, exe)
+        try:
+            os.replace(staged, exe)
+        except OSError:
+            os.replace(old, exe)  # sin el nuevo, que no te quedes sin programa
+            raise
         subprocess.Popen([str(exe)], env=env, close_fds=True, creationflags=0x00000008 | 0x00000200)
     else:
         app = Path(sys.executable).parents[2]  # AnimeR.app/Contents/MacOS/AnimeR
@@ -104,6 +108,10 @@ def apply(staged):
 
 
 def cleanup():
-    """Borra el .exe viejo que dejó la actualización anterior."""
+    """Borra el .exe viejo y la descarga sobrante de actualizaciones anteriores."""
     if FROZEN and sys.platform == "win32":
-        Path(sys.executable).with_suffix(".old").unlink(missing_ok=True)
+        for ext in (".old", ".new"):
+            try:
+                Path(sys.executable).with_suffix(ext).unlink(missing_ok=True)
+            except OSError:  # otra ventana lo está usando: se borrará en otro arranque
+                pass

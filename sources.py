@@ -337,9 +337,9 @@ def aired(st, ids):
 
 def schedule(st):
     """La página /horario de AnimeAV1: series en emisión con su último episodio subido y cuándo se subió."""
-    found = re.findall(r'\{id:\d+,title:("(?:[^"\\]|\\.)*"),synopsis:.*?slug:"([\w-]+)",startDate:.*?latestEpisode:(?:null|\{id:\d+,number:([\d.]+),createdAt:"([^"]+)"\})',
+    found = re.findall(r'\{id:(\d+),title:("(?:[^"\\]|\\.)*"),synopsis:.*?slug:"([\w-]+)",startDate:.*?latestEpisode:(?:null|\{id:\d+,number:([\d.]+),createdAt:"([^"]+)"\})',
                        _text(st, "https://animeav1.com/horario"), re.S)
-    out = [{"title": json.loads(t), "slug": slug, "n": int(float(n)), "ts": datetime.fromisoformat(c).timestamp()} for t, slug, n, c in found if n]
+    out = [{"title": json.loads(t), "slug": slug, "cover": f"https://cdn.animeav1.com/covers/{i}.jpg", "n": int(float(n)), "ts": datetime.fromisoformat(c).timestamp()} for i, t, slug, n, c in found if n]
     if not out:
         raise ValueError("No se pudo leer el horario")
     return out

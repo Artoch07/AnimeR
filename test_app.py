@@ -401,6 +401,16 @@ w.dl_busy, w.dlq = False, []
 w.show_dl()
 check("sin descarga no hay barra", w.dlstrip.isHidden())
 
+# imágenes: captura por episodio en la lista y portada en el horario
+ep1 = {"title": "Episodio 3", "cover": "https://cdn.animeav1.com/covers/44.jpg", "html": "https://animeav1.com/media/x/3", "qualities": None, "subs": []}
+check("captura del episodio", w.thumb(ep1) == "https://cdn.animeav1.com/screenshots/44/3.jpg" and w.thumb({"title": "t"}) == "")
+w.eps = [ep1]
+w.fill_list()
+check("episodios con miniatura apaisada", not w.list.item(0).icon().isNull() and w.list.iconSize().width() > w.list.iconSize().height())
+w.got_sched([{"title": "X", "slug": "x", "n": 3, "ts": time.time(), "cover": ep1["cover"]}])
+check("horario con portada", not w.schedtree.topLevelItem(0).child(0).icon(0).isNull())
+w.sched, w.eps = {}, []
+
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
 w.forget_show(("b.com", "Tempal"))

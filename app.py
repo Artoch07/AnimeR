@@ -730,8 +730,8 @@ class Player(QMainWindow):
         rl.addWidget(self.bar)
         rl.addWidget(split, 1)
         self.setCentralWidget(root)
-        for w_ in (self.list, self.tree, self.bmtree):
-            w_.setIconSize(QSize(34, 48))
+        for w_ in (self.list, self.tree, self.bmtree, self.dltree, self.schedtree):
+            w_.setIconSize(QSize(46, 64))
         # ventana propia, como la capa de pantalla completa: un widget normal quedaría debajo del vídeo de VLC
         self.skip = QPushButton("Saltar intro  »", self)
         self.skip.setObjectName("skip")
@@ -788,7 +788,7 @@ class Player(QMainWindow):
         self.fs_timer = QTimer(self, interval=100, timeout=self.fs_tick)
         self.skip_timer = QTimer(self, interval=200, timeout=self.skip_tick)
         self.skip_timer.start()
-        self.cover_timer = QTimer(self, singleShot=True, interval=300, timeout=lambda: (self.fill_bm(), self.fill_tree(), self.fill_home()))
+        self.cover_timer = QTimer(self, singleShot=True, interval=300, timeout=lambda: (self.fill_bm(), self.fill_tree(), self.fill_home(), self.fill_dl()))
         self.ticks = 0
         self.init_vlc()
         self.fill_list()
@@ -1275,7 +1275,10 @@ class Player(QMainWindow):
             top = QTreeWidgetItem(self.schedtree, [("Hoy, " if k == 0 else "") + es.dayName(day + 1)])
             for e in rows:
                 when = es.toString(QDateTime.fromSecsSinceEpoch(int(e["ts"])), "d MMM, HH:mm")
-                it = QTreeWidgetItem(top, [("★ " if e["slug"] in mine else "") + f"{time.strftime('%H:%M', time.localtime(e['ts']))}  {e['title']}"])
+                it = QTreeWidgetItem(top, [("★ " if e["slug"] in mine else "") + f"{e['title']}\n{time.strftime('%H:%M', time.localtime(e['ts']))}  ·  Episodio {e['n']}"])
+                if e.get("cover"):
+                    it.setData(0, Qt.ItemDataRole.UserRole + 1, e["cover"])
+                    it.setIcon(0, self.icon(e["cover"], True))
                 it.setToolTip(0, f"<p>{html.escape(e['title'])}<br>Episodio {e['n']}, subido el {when}<br>El siguiente suele salir una semana después.</p>")
                 it.setData(0, Qt.ItemDataRole.UserRole, e["slug"])
                 if e["slug"] in mine:
@@ -1413,9 +1416,12 @@ class Player(QMainWindow):
             it = QListWidgetItem(f"{n + 1:02}    {e['title']}" + ("      · descargado" if dl else "") + ("      · visto" if done else ""))
             if done:
                 it.setForeground(QColor("#7d8494"))
-            if e.get("open") and e.get("cover"):
-                it.setIcon(self.icon(e["cover"]))
+            img, size = (e.get("cover"), (212, 300)) if e.get("open") else (self.thumb(e), (320, 180))
+            if img:
+                it.setData(Qt.ItemDataRole.UserRole, img)
+                it.setIcon(self.icon(img, True, size))
             self.list.addItem(it)
+        self.list.setIconSize(QSize(96, 54) if any(self.thumb(e) for e in self.eps) else QSize(46, 64))
         show = (self.eps[0].get("show") if self.eps else "") or ""
         self.ephead.setText(f"<b style='font-size:15px'>{html.escape(show)}</b><br><span style='color:#8a93a6'>{len(self.eps)} episodios · {seen} vistos · clic para reproducir</span>" if self.eps else "")
         self.ephead.setVisible(bool(self.eps))
@@ -1446,7 +1452,7 @@ class Player(QMainWindow):
                 si.setForeground(0, QColor("#e8e8ec") if nseen < len(sh["eps"]) else QColor("#7d8494"))
                 si.setData(0, Qt.ItemDataRole.UserRole, (host, show))
                 if sh.get("cover"):
-                    si.setIcon(0, self.icon(sh["cover"]))
+                    si.setIcon(0, self.icon(sh["cover"], True))
                 for url, e in sorted(sh["eps"].items(), key=lambda kv: S.natural_key(kv[0])):
                     ei = QTreeWidgetItem(si, [e["title"]])
                     if e["seen"]:
@@ -1536,21 +1542,28 @@ class Player(QMainWindow):
                 ii.setData(0, Qt.ItemDataRole.UserRole, ("i", it["url"]))
                 ii.setToolTip(0, it["url"])
                 if it["cover"]:
-                    ii.setIcon(0, self.icon(it["cover"]))
+                    ii.setIcon(0, self.icon(it["cover"], True))
         build(self.bmtree, self.bm, ())
 
-    def icon(self, url, blank=False):
+    @staticmethod
+    def thumb(ep):
+        """Captura del episodio en AnimeAV1 (sale del número de la portada de la serie), o ""."""
+        i = re.search(r"cdn\.animeav1\.com/covers/(\d+)\.", ep.get("cover") or "")
+        n = re.search(r"animeav1\.com/media/[\w-]+/(\d+)/?$", ep.get("html") or "")
+        return f"https://cdn.animeav1.com/screenshots/{i[1]}/{n[1]}.jpg" if i and n else ""
+
+    def icon(self, url, blank=False, size=(212, 300)):
         """Portada ya descargada, o la pide y devuelve un hueco (gris si blank) hasta que llegue."""
         if url and url not in self.covers:
-            self.load_cover(url)
+            self.load_cover(url, size)
         ic = self.covers.get(url) or QIcon()
         if ic.isNull() and blank:
-            pm = QPixmap(150, 212)
+            pm = QPixmap(size[0] * 150 // 212, size[1] * 212 // 300)
             pm.fill(QColor("#221b1e"))
             ic = QIcon(pm)
         return ic
 
-    def load_cover(self, url):
+    def load_cover(self, url, size=(212, 300)):
         """Miniatura opcional: solo si el host de la imagen está en la allowlist (si no, se omite)."""
         try:
             S.check_url(url, self.st["allowlist"])
@@ -1561,11 +1574,18 @@ class Player(QMainWindow):
         def done(data):
             pm = QPixmap()
             if pm.loadFromData(data):
-                pm = pm.scaled(212, 300, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                ic = self.covers[url] = QIcon(pm.copy((pm.width() - 212) // 2, (pm.height() - 300) // 2, 212, 300))  # todas del mismo tamaño
-                for k, e in enumerate(self.eps):  # en el sitio: reconstruir la lista movería el scroll
-                    if e.get("open") and e.get("cover") == url and self.list.item(k):
+                w, h = size
+                pm = pm.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                ic = self.covers[url] = QIcon(pm.copy((pm.width() - w) // 2, (pm.height() - h) // 2, w, h))  # todas del mismo tamaño
+                # en el sitio: reconstruir las listas movería el scroll
+                for k in range(self.list.count()):
+                    if self.list.item(k).data(Qt.ItemDataRole.UserRole) == url:
                         self.list.item(k).setIcon(ic)
+                for d in range(self.schedtree.topLevelItemCount()):
+                    top = self.schedtree.topLevelItem(d)
+                    for k in range(top.childCount()):
+                        if top.child(k).data(0, Qt.ItemDataRole.UserRole + 1) == url:
+                            top.child(k).setIcon(0, ic)
                 self.cover_timer.start()
         self.run(S.fetch_image, done, self.st, url, bad=lambda m: None)
 
@@ -1739,8 +1759,11 @@ class Player(QMainWindow):
         shows, ents = {}, lib.entries()
         for k, e in ents.items():
             shows.setdefault(e["show"], []).append((k, e))
+        covers = {name: sh["cover"] for h in self.hist.values() for name, sh in h.items() if sh.get("cover")}
         for show, items in sorted(shows.items()):
             si = QTreeWidgetItem(self.dltree, [f"{show}  ({len(items)})"])
+            if show in covers:
+                si.setIcon(0, self.icon(covers[show], True))
             si.setData(0, Qt.ItemDataRole.UserRole, (show,))
             for k, e in sorted(items, key=lambda x: S.natural_key(x[1]["title"])):
                 ei = QTreeWidgetItem(si, [f"{e['title']}  ·  {e['size'] >> 20} MB"])
