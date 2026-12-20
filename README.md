@@ -33,7 +33,7 @@ zeroweb_player/
 
 ## Descarga y actualizaciones
 
-Descarga la última versión desde **Releases**: `AnimeR-windows.exe` o `AnimeR-macos.zip` (Apple Silicon). Las dos necesitan [VLC](https://www.videolan.org/). La de Mac ya trae ffmpeg dentro (el de Homebrew, GPL, fuentes en https://ffmpeg.org); en Windows hace falta para descargar (`winget install Gyan.FFmpeg`). En Mac, la primera vez, clic derecho → Abrir porque no está firmada con Apple).
+Descarga la última versión desde **Releases**: `AnimeR-windows.exe` o `AnimeR-macos.zip` (Apple Silicon). Las dos necesitan [VLC](https://www.videolan.org/). La de Mac ya trae ffmpeg dentro (el de Homebrew, GPL, fuentes en https://ffmpeg.org); en Windows, si no lo tienes, la app se ofrece a instalarlo la primera vez que descargas (el de [BtbN](https://github.com/BtbN/FFmpeg-Builds), LGPL, ~80 MB, con SHA-256 fijado). En Mac, la primera vez, clic derecho → Abrir porque no está firmada con Apple).
 
 - Al arrancar, AnimeR consulta el repo y avisa si hay versión nueva (desactivable en Ajustes). El botón **🔄** de la barra la busca a mano; **⬆ x.y.z** significa que hay una pendiente.
 - Se descarga solo de las Releases de este repo, se **verifica el SHA-256** y se reemplaza el programa y se reinicia (en macOS, la `.app`). Desde código fuente hace `git pull`.

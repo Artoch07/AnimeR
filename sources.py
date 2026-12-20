@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+import zipfile
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -516,6 +517,41 @@ def fetch_image(st, url, cap=2_000_000):
     if len(data) > cap:
         raise Blocked("Imagen demasiado grande")
     return data
+
+
+# Windows: ffmpeg no va en el .exe (pesaría el doble); se instala aparte si hace falta. BtbN, LGPL, versión fija.
+# Las compilaciones de fin de mes se conservan unos dos años; para cambiar de versión, cambiar URL y suma (checksums.sha256).
+FFMPEG_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip"
+FFMPEG_SHA = "6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7"
+
+
+def install_ffmpeg(st):
+    """Descarga ffmpeg a la carpeta de datos de la app; solo se queda si la suma coincide."""
+    dest = config.DIR / "ffmpeg"
+    new = dest.with_name("ffmpeg.new")
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(parents=True)
+    try:
+        pack, h, n = new / "pack.zip", hashlib.sha256(), 0
+        with fetch({**st, "allowlist": ["github.com", "githubusercontent.com"]}, FFMPEG_URL, stream=True) as r, open(pack, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                n += len(chunk)
+                if n > 200 << 20:
+                    raise Blocked("ffmpeg: descarga demasiado grande")
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != FFMPEG_SHA:
+            raise Blocked("ffmpeg: la descarga no coincide con la suma esperada")
+        with zipfile.ZipFile(pack) as z:
+            for item in z.namelist():
+                name = item.rsplit("/", 1)[-1]
+                if name and (("/bin/" in item and name != "ffplay.exe") or name == "LICENSE.txt"):
+                    (new / name).write_bytes(z.read(item))
+        pack.unlink()
+        shutil.rmtree(dest, ignore_errors=True)
+        new.rename(dest)  # o entero o nada
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
 
 
 def need_ffprobe():

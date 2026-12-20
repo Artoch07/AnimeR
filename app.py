@@ -508,6 +508,7 @@ class Player(QMainWindow):
         self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
         self.qbase, self.alts, self.play_when_ready = [], [], None
         self.err_url = ""
+        self.installing = False
         self.img_queue, self.img_active = [], 0
         self.failed, self.closing = lib.load_pending(), False  # descargas sin terminar
         self.want_next, self.cover_asked, self.aid_asked = False, set(), set()
@@ -2001,10 +2002,40 @@ class Player(QMainWindow):
     def next_dl(self):
         if self.dl_busy or not self.dlq:
             return
+        if sys.platform == "win32" and not shutil.which("ffprobe"):
+            if not self.installing:  # se pregunta cuando ya esté toda la cola puesta, y una sola vez
+                self.installing = True
+                QTimer.singleShot(0, self.offer_ffmpeg)
+            return
         ep = self.dl_cur = self.dlq.pop(0)
         self.dl_busy, self.dl_stop, self.dl_info, self.dl_marks = True, False, None, []
         self.run(S.save, lambda res, ep=ep: self.dl_done(ep, res), self.st, dict(ep), 0, lambda: self.dl_stop,
                  lambda n, size: setattr(self, "dl_info", (n, size)), bad=self.dl_fail)
+
+    def offer_ffmpeg(self):
+        if QMessageBox.question(self, "Falta ffmpeg", "Para descargar hace falta ffmpeg, un programa gratuito que comprueba los vídeos. "
+                                "¿Instalarlo ahora? Son unos 80 MB y solo se hace una vez.") != QMessageBox.StandardButton.Yes:
+            return self.no_ffmpeg()
+        self.status.showMessage("Instalando ffmpeg… puede tardar unos minutos")
+
+        def done(_):
+            self.installing = False
+            self.status.showMessage("ffmpeg instalado", 5000)
+            self.next_dl()
+            self.save_pending()
+
+        def bad(msg):
+            self.report("No se pudo instalar ffmpeg", msg)
+            self.no_ffmpeg()
+        self.run(S.install_ffmpeg, done, self.st, bad=bad)
+
+    def no_ffmpeg(self):
+        """Sin ffmpeg la cola queda pendiente: se volverá a preguntar al continuarla."""
+        self.installing = False
+        self.failed += self.dlq
+        self.dlq.clear()
+        self.save_pending()
+        self.status.showMessage("Descarga pendiente: hace falta ffmpeg", 8000)
 
     def dl_done(self, ep, res):
         lib.add(ep, *res)
@@ -2538,6 +2569,7 @@ if __name__ == "__main__":
         app.installTranslator(tr)
     if sys.platform == "win32":
         app.setFont(QFont("Segoe UI", 10))
+        os.environ["PATH"] += os.pathsep + str(config.DIR / "ffmpeg")  # el instalado desde la app, si no hay otro
     elif sys.platform == "darwin":
         # primero el ffmpeg que va dentro de la app; una app de macOS no hereda el PATH de la terminal
         os.environ["PATH"] = os.pathsep.join([getattr(sys, "_MEIPASS", ""), os.environ["PATH"], "/opt/homebrew/bin", "/usr/local/bin"]).lstrip(os.pathsep)

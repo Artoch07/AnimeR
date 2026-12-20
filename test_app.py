@@ -618,6 +618,29 @@ asked[0](b"datos")
 check("al acabar una entra otra", len(asked) == 13)
 w.img_queue, w.img_active, w.covers = [], 0, {}
 
+# sin ffmpeg: una sola pregunta para toda la cola
+if sys.platform == "win32":
+    from unittest import mock
+    ran = []
+    w.run = lambda fn, ok, *a, bad=None: ran.append((fn, ok))
+    eps = [{"title": f"Episodio {n}", "show": "Y", "html": f"https://animeav1.com/media/y/{n}", "qualities": None, "subs": []} for n in (1, 2)]
+    w.dlq, w.failed, w.dl_busy = [], [], False
+    yes, no = A.QMessageBox.StandardButton.Yes, A.QMessageBox.StandardButton.No
+    with mock.patch.object(A.shutil, "which", return_value=None), mock.patch.object(A.QMessageBox, "question", return_value=no) as q_, \
+            mock.patch.object(A.QTimer, "singleShot") as later:
+        for e in eps:
+            w.enqueue(e)
+        check("pregunta una sola vez", later.call_count == 1 and not ran)
+        w.offer_ffmpeg()
+        check("si no quieres, la cola queda pendiente", not w.dlq and len(w.failed) == 2 and not w.installing)
+        q_.return_value = yes
+        w.enqueue(eps[0])
+        w.offer_ffmpeg()
+        check("si quieres, se instala", ran[-1][0] is A.S.install_ffmpeg)
+    ran[-1][1](None)
+    check("y sigue la descarga", ran[-1][0] is A.S.save)
+    w.dlq, w.failed, w.dl_busy = [], [], False
+
 # quitar de la portada borra la serie y sus repetidos
 w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.com": {"Tempal": show("https://b.com/media/t", 3, 212888), "Otra": show("https://b.com/media/z", 0, 0)}}
 w.forget_show(("b.com", "Tempal"))

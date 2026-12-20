@@ -92,6 +92,41 @@ with _patch.object(S.shutil, "which", return_value=None), _patch.object(S, "fetc
             raise SystemExit("FALLO: descargó sin ffprobe")
     assert not _f.called, "FALLO: pidió datos sin ffprobe"
 
+# --- instalar ffmpeg: solo si la suma coincide ---
+import hashlib as _hl
+import io as _io
+import zipfile as _zf
+import tempfile
+from pathlib import Path
+import sources as S
+_b = _io.BytesIO()
+with _zf.ZipFile(_b, "w") as _z:
+    for _n in ("p/bin/ffmpeg.exe", "p/bin/ffprobe.exe", "p/bin/ffplay.exe", "p/bin/a.dll", "p/LICENSE.txt", "p/doc/x.html"):
+        _z.writestr(_n, "x")
+
+
+class _Zip:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def iter_content(self, n):
+        return [_b.getvalue()]
+
+
+with tempfile.TemporaryDirectory() as _d, _patch.object(S.config, "DIR", Path(_d)), _patch.object(S, "fetch", return_value=_Zip()):
+    try:
+        S.install_ffmpeg({})
+    except S.Blocked:
+        assert not list(Path(_d).iterdir()), "FALLO: quedaron restos"
+    else:
+        raise SystemExit("FALLO: aceptó un ffmpeg con otra suma")
+    with _patch.object(S, "FFMPEG_SHA", _hl.sha256(_b.getvalue()).hexdigest()):
+        S.install_ffmpeg({})
+    assert sorted(p.name for p in (Path(_d) / "ffmpeg").iterdir()) == ["LICENSE.txt", "a.dll", "ffmpeg.exe", "ffprobe.exe"], "FALLO: contenido de ffmpeg"
+
 # --- verificación de vídeo (ffprobe) ---
 import os, shutil, subprocess, tempfile
 # descarga cortada: el trozo se queda y la siguiente pide solo lo que falta
