@@ -1092,7 +1092,7 @@ class Player(QMainWindow):
             else:
                 self.loading = False
                 self.offer_alternatives(new, qs)
-                self.report("No se pudo reproducir", msg, new.get("html") or new.get("page") or "")
+                self.report("No se pudo reproducir", msg + ("\nPuedes verlo eligiendo Mega o HLS en «Calidad»." if self.alts else ""), new.get("html") or new.get("page") or "")
         self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 and not failed else None, bad=next_server)
 
     def resume_series(self):

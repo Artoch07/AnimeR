@@ -313,7 +313,8 @@ assert B.find(root, "https://h/x")[0] == ("a",) and not B.find(root, "http://h/y
 B.new_folder(root, ("a",), "b"); B.add(root, ("a", "b"), "t", "https://h/x")
 assert B.find(root, "https://h/x")[0] == ("a", "b") and len(B.folder(root, ("a",))["items"]) == 0
 blob = 'x embeds:{SUB:[{server:"Voe",url:"https://voe.sx/e/a"},{server:"HLS",url:"https://zilla.net/p/1"}],DUB:[{server:"MP4Upload",url:"https://www.mp4upload.com/embed-b.html"}]},downloads:{}'
-assert S._embeds_blob(blob) == [("Doblado · MP4Upload", "https://www.mp4upload.com/embed-b.html"), ("Subtitulado · Voe", "https://voe.sx/e/a")]
+assert S._embeds_blob(blob) == [("Doblado · MP4Upload", "https://www.mp4upload.com/embed-b.html")]  # Voe: yt-dlp no lo resuelve
+assert S._embeds_blob(blob.replace("embed-b", "embed-undef")) == [] and S._embed("https://www.mp4upload.com/undef") is None
 assert [e["title"] for e in S._media_eps('href="/media/x/2" href="/media/x/10" href="/media/x/2"', "https://h.com/media/x")] == ["Episodio 2", "Episodio 10"]
 # Saltar intro: opening elegido por duración del vídeo, id de MAL anclado a la serie, portada y nombre sin «Episodio N»
 data = {"results": [{"interval": {"startTime": 58.7, "endTime": 148.7}, "episodeLength": 1470},

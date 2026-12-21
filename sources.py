@@ -28,7 +28,7 @@ import library
 
 UA = "AnimeR/1.0"
 PROXY = None  # FilterProxy local (lo crea la app): si existe, TODO el tráfico de red pasa por él
-EMBED_HOSTS = ("mp4upload.com", "voe.sx")  # reproductores incrustados que yt-dlp sabe resolver
+EMBED_HOSTS = ("mp4upload.com",)  # reproductores incrustados que yt-dlp sabe resolver
 VIDEO_FMT = {"MPEG4", "h.264", "h.264 IA", "512Kb MPEG4", "Ogg Video", "WebM", "Matroska"}
 SUB_FMT = {"SubRip", "WebVTT"}
 # extensión permitida -> (offset, firma) que debe tener el archivo descargado
@@ -384,7 +384,7 @@ def search(st, action, field, query):
 def _embed(href):
     """Enlace de descarga de MP4Upload (/<id>) -> URL del embed que yt-dlp resuelve; otros servidores: None."""
     u = urlparse(href)
-    if (u.hostname or "").endswith("mp4upload.com") and re.fullmatch(r"/\w+", u.path):
+    if (u.hostname or "").endswith("mp4upload.com") and re.fullmatch(r"/\w+", u.path) and u.path != "/undef":
         return f"https://www.mp4upload.com/embed-{u.path[1:]}.html"
 
 
@@ -402,8 +402,8 @@ def _embeds_blob(text):
     LANG = {"SUB": "Subtitulado", "DUB": "Doblado"}
     m = re.search(r"embeds:\{(.*?)\},downloads:", text, re.S)
     out = [(f"{LANG.get(lang, lang)} · {srv}", u) for lang, blk in re.findall(r"(\w+):\[(.*?)\]", m.group(1) if m else "", re.S)
-            for srv, u in re.findall(r'server:"([^"]+)",url:"([^"]+)"', blk) if (urlparse(u).hostname or "").endswith(EMBED_HOSTS)]
-    return sorted(out, key=lambda q: "voe.sx" in q[1])  # yt-dlp resuelve MP4Upload con fiabilidad; Voe va después (estable: conserva el resto del orden)
+            for srv, u in re.findall(r'server:"([^"]+)",url:"([^"]+)"', blk) if (urlparse(u).hostname or "").endswith(EMBED_HOSTS) and "undef" not in u]  # el sitio publica embed-undef si la subida falló
+    return out
 
 
 def _html_fill(ep, p, base):
