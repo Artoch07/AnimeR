@@ -938,27 +938,53 @@ class Player(QMainWindow):
         p.end()
         return out
 
-    def cat_flash(self, times=3):
-        """Saludo del tema Luca: el gato en el centro, a fogonazos, con su vine boom."""
+    def cat_flash(self):
+        """Saludo del tema Luca: pantallazo azul de mentira, tres fogonazos del gato y el gato riéndose. Un clic lo corta."""
+        full = self.screen().geometry()
+        side = int(full.height() * .8)
+        box = QRect(full.center() - QPoint(side // 2, side // 2), QSize(side, side))
         cat = QLabel(self, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
-        side = 320  # el original mide 128 px: más grande se ve borroso
-        cat.setGeometry(QRect(self.screen().geometry().center() - QPoint(side // 2, side // 2), QSize(side, side)))
-        cat.setPixmap(QPixmap(asset("luca", "gato.png")).scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        cat.setWordWrap(True)
+        timer = QTimer(cat, singleShot=True)
         boom = self.inst.media_player_new()  # aparte: no toca el reproductor del episodio
-        sound = self.inst.media_new_path(asset("luca", "boom.mp3"))
-        def on(left):
+
+        def bsod():
+            cat.setStyleSheet(f"background:#0078d7;color:#fff;font-size:26px;padding:{full.height() // 8}px {full.width() // 10}px")
+            cat.setText("<p style='font-size:140px'>:(</p><p>Se ha producido un problema en el PC y es necesario reiniciarlo.<br>"
+                        "Solo estamos recopilando información sobre el error.</p><p>0% completado</p><p style='font-size:16px'>Código de detención: LUCA_DETECTED</p>")
+            cat.setGeometry(full)
+            cat.show()
+
+        def meme(image, sound):
+            cat.hide()
+            cat.setStyleSheet("")
+            cat.setGeometry(box)
+            cat.setPixmap(QPixmap(asset("luca", image)).scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             boom.stop()
-            boom.set_media(sound)
+            boom.set_media(self.inst.media_new_path(asset("luca", sound)))
             boom.play()
             cat.show()
-            QTimer.singleShot(450, lambda: off(left - 1))
-        def off(left):
+
+        steps = [(2500, bsod)] + [(450, lambda: meme("gato.png", "boom.mp3")), (250, cat.hide)] * 3 + [(3600, lambda: meme("risa.png", "risa.mp3"))]
+
+        def end(_=None):
+            timer.stop()
+            steps.clear()
+            boom.stop()
+            boom.release()
             cat.hide()
-            if left:
-                QTimer.singleShot(250, lambda: on(left))
-            else:
-                QTimer.singleShot(1200, lambda: (boom.stop(), boom.release(), cat.deleteLater()))  # deja sonar el último
-        on(times)
+            cat.deleteLater()
+
+        def advance():
+            if not steps:
+                return end()
+            ms, fn = steps.pop(0)
+            fn()
+            timer.start(ms)
+
+        timer.timeout.connect(advance)
+        cat.mousePressEvent = end
+        advance()
         return cat
 
     def go_home(self):
