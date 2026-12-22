@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import vlc
-from PyQt6.QtCore import QByteArray, QDateTime, QLocale, QLibraryInfo, QPoint, QTranslator, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QByteArray, QDateTime, QEvent, QLocale, QLibraryInfo, QPoint, QTranslator, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCursor, QColor, QPainter, QPainterPath, QPen, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QInputDialog,
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
@@ -558,6 +558,8 @@ class Player(QMainWindow):
         self.loading = False  # hay un episodio resolviéndose: VLC aún informa del estado del anterior
         self.was_max = False  # para volver de pantalla completa como estabas
         self.mini, self.mini_geo, self.normal_geo = False, None, None
+        # fs = modo solo vídeo (F). No es isFullScreen(): el botón verde del Mac pone la ventana a pantalla completa con la interfaz
+        self.fs, self.was_full = False, False
         self.go = False  # True = arrancar solo (siguiente episodio / cambio de calidad); si no, espera al botón ⏯
         self.inst = None
         self.player = None
@@ -1017,13 +1019,15 @@ class Player(QMainWindow):
             return self.setFocus()  # vuelven a funcionar las teclas de una letra
         if self.mini:
             self.toggle_mini()
-        elif self.isFullScreen():
+        elif self.fs:
             self.fullscreen()
+        elif self.isFullScreen():
+            self.showNormal()
 
     def focus_search(self):
         if self.mini:
             self.toggle_mini()
-        if self.isFullScreen():
+        if self.fs:
             self.fullscreen()
         self.url.setFocus()
         self.url.selectAll()
@@ -1314,7 +1318,7 @@ class Player(QMainWindow):
         self.skip.setText("Siguiente episodio  »" if nxt else "Saltar resumen  »" if recap else "Saltar intro  »")
         self.skip.setAccessibleName(self.skip.text().rstrip(" »"))
         sz = self.skip.sizeHint()
-        bottom = 90 if self.isFullScreen() else 24  # en pantalla completa, por encima de la barra de tiempo
+        bottom = 90 if self.fs else 24  # en pantalla completa, por encima de la barra de tiempo
         self.skip.resize(sz)
         self.skip.move(self.video.mapToGlobal(QPoint(self.video.width() - sz.width() - 28, self.video.height() - sz.height() - bottom)))
         self.skip.show()
@@ -2457,7 +2461,7 @@ class Player(QMainWindow):
         self.player.set_time(max(0, self.player.get_time() + ms))
 
     def only_video(self):
-        return self.mini or self.isFullScreen()
+        return self.mini or self.fs
 
     def chrome(self, on):
         """on=True deja solo el vídeo (pantalla completa y minireproductor)."""
@@ -2476,7 +2480,7 @@ class Player(QMainWindow):
         if on and (self.cur is None or self.stage.currentWidget() is not self.video):
             return self.status.showMessage("Abre un episodio para usar el minireproductor", 4000)
         if on:
-            fs, keep = self.isFullScreen(), self.was_max  # recién salido de pantalla completa, isMaximized() aún no es fiable
+            fs, keep = self.fs, self.was_max  # recién salido de pantalla completa, isMaximized() aún no es fiable
             if fs:
                 self.fullscreen()
             self.was_max, self.normal_geo = keep if fs else self.isMaximized(), self.saveGeometry()
@@ -2524,9 +2528,9 @@ class Player(QMainWindow):
     def fullscreen(self):
         if self.mini:
             self.toggle_mini()  # ya deja was_max como estaba antes del mini
-        elif not self.isFullScreen():
-            self.was_max = self.isMaximized()
-        on = not self.isFullScreen()
+        elif not self.fs:
+            self.was_max, self.was_full = self.isMaximized(), self.isFullScreen()
+        on = self.fs = not self.fs
         self.chrome(on)
         if on:  # solo la barra de tiempo pasa a la capa flotante
             self.osd.layout().addWidget(self.seekw)
@@ -2536,9 +2540,15 @@ class Player(QMainWindow):
         self.seekw.show()
         if not on:
             self.ctrl.setVisible(self.stage.currentWidget() is self.video)
-        self.showFullScreen() if on else self.showMaximized() if self.was_max else self.showNormal()
+        self.showFullScreen() if on or self.was_full else self.showMaximized() if self.was_max else self.showNormal()
         self.mouse_at, self.mouse_idle = QCursor.pos(), 0
         self.fs_timer.start() if on else self.fs_timer.stop()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.WindowStateChange and getattr(self, "fs", False) and not self.isFullScreen():
+            self.was_full = False  # salió con el botón del sistema: vuelve la interfaz
+            QTimer.singleShot(0, lambda: self.fs and not self.isFullScreen() and self.fullscreen())
 
     def fs_tick(self):
         """En pantalla completa la barra de tiempo sale encima del vídeo al mover el ratón y se va a los 1,5 s quieto."""

@@ -694,5 +694,20 @@ QTest.mouseClick(cat, Qt.MouseButton.LeftButton)
 QTest.qWait(2700)
 check("un clic lo corta", not boom.play.called and boom.release.call_count == 1)
 
+# pantalla completa del sistema (botón verde del Mac), sin F: la barra y el ⏯ no pueden desaparecer
+w.showFullScreen()
+w.stage.setCurrentWidget(w.home)
+w.stage.setCurrentWidget(w.video)
+check("en pantalla completa del sistema siguen los controles", w.ctrl.isVisibleTo(w) and w.play_btn.isVisibleTo(w))
+w.fullscreen()
+check("F deja solo el vídeo", not w.ctrl.isVisibleTo(w) and not w.bar.isVisibleTo(w))
+w.fullscreen()
+check("F otra vez vuelve sin salir de la del sistema", w.ctrl.isVisibleTo(w) and w.isFullScreen())
+w.showNormal()
+w.fullscreen()
+w.showNormal()
+qt.processEvents()
+check("salir con el botón del sistema devuelve la interfaz", w.ctrl.isVisibleTo(w) and w.bar.isVisibleTo(w))
+
 assert not failed, failed
 print("OK")
