@@ -646,5 +646,45 @@ w.hist = {"a.com": {"Overgeared": show("https://a.com/anime/o", 1, 212888)}, "b.
 w.forget_show(("b.com", "Tempal"))
 check("quitar de la portada", list(w.hist) == ["b.com"] and list(w.hist["b.com"]) == ["Otra"])
 
+# minireproductor: solo vídeo, y al salir todo vuelve
+w.eps = [{"title": f"Ep {n}", "show": "X", "html": f"https://animeav1.com/media/x/{n}", "qualities": None, "subs": []} for n in range(1, 4)]
+w.show()
+w.play(0)
+w.loading = False
+w.toggle_mini()
+chrome = (w.bar, w.ctrl, w.side, w.status, w.now)
+check("el mini solo deja el vídeo", w.mini and not any(x.isVisibleTo(w) for x in chrome))
+check("el mini es pequeño y siempre encima", w.width() == 480 and w.height() == 270 and w.windowHandle().flags() & Qt.WindowType.WindowStaysOnTopHint)
+w.dl_busy, w.dl_cur = True, w.eps[0]
+w.show_dl()
+check("la descarga no asoma en el mini", not w.dlstrip.isVisibleTo(w))
+w.play(1)
+w.loading = False
+check("cambiar de episodio sigue en el mini", w.mini and w.i == 1 and not any(x.isVisibleTo(w) for x in chrome))
+w.dl_busy = False
+taps = []
+w.video.clicked.connect(lambda: taps.append(1))
+QTest.mouseDClick(w.video, Qt.MouseButton.LeftButton, pos=w.video.rect().center())
+w.vclick.stop()
+check("doble clic vuelve a la ventana sin pausar", not w.mini and not taps)
+check("al salir vuelve la interfaz", all(x.isVisibleTo(w) for x in chrome) and w.minimumWidth() == 840 and w.width() >= 840)
+w.toggle_mini()
+w.stage.setCurrentWidget(w.home)
+check("ir a la portada saca del mini", not w.mini)
+w.toggle_mini()
+check("sin vídeo no hay mini", not w.mini)
+
+# tema Luca: fondos azules con Ayaka, sin rastro del granate, y el gato parpadea
+css = A.style("Luca")
+check("Luca pone a Ayaka de fondo", "luca/fondo.png" in css and "#110d0f" not in css and "#d7263d" not in css)
+check("los demás temas no cambian", "luca" not in A.style("Rojo") and "#110d0f" in A.style("Rojo"))
+check("están las imágenes y el sonido", all(os.path.exists(A.asset("luca", n)) for n in ("face.png", "gato.png", "boom.mp3", "fondo.png", "panel.png")))
+w.inst = MagicMock()
+cat = w.cat_flash()
+check("el gato no tapa la pantalla", cat.width() == cat.height() == 320)
+for _ in range(50):
+    QTest.qWait(100)
+check("tres fogonazos con sonido", w.inst.media_player_new.return_value.play.call_count == 3)
+
 assert not failed, failed
 print("OK")

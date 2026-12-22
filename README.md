@@ -66,6 +66,8 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 - Al elegir un episodio se **abre al momento y queda en pausa** en el primer fotograma: barra de tiempo, calidad y volumen ya se pueden usar (⏯ para empezar).
 - La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
 - Barra de tiempo ancha con tiempo al pasar el ratón, ±10 s, velocidad 0.75×–2×, resolución real en el selector de calidad.
-- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `+`/`-` velocidad, `F` pantalla completa, `Ctrl+L` buscador.
+- Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `+`/`-` velocidad, `F` pantalla completa, `V` minireproductor, `Ctrl+L` buscador.
+- **Minireproductor** (`V` o su botón): solo el vídeo, sin bordes y siempre encima. Arrástralo para moverlo y tira de los bordes para cambiar el tamaño; clic = pausa; doble clic o `Esc` para volver.
+- **Tema Luca** (Ajustes → Color): tonos hielo con Ayaka de fondo y, al abrir la app, tres fogonazos del gato con su *vine boom*.
 - **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, «Voces más claras».
 - Se recuerdan el tamaño de la ventana, el volumen y la última opción idioma · servidor elegida (se aplica a los siguientes episodios si la tienen).

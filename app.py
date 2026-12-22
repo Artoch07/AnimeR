@@ -1,4 +1,5 @@
 """AnimeR, reproductor nativo Zero-Web: PyQt6 + python-vlc. Ejecutar: python app.py"""
+import colorsys
 import html
 import os
 import sys
@@ -201,6 +202,7 @@ COLORS = {
     "Azul": ("2563eb", "3b78f6", "4f8cff", "84adff", "172136", "233250", "364b73"),
     "Verde": ("15803d", "1c9a4b", "2fbf63", "6fda96", "142a1d", "1f3d2b", "305740"),
     "Rosa": ("db2777", "ea4290", "ff5ca8", "ff8fc3", "341725", "492436", "65374e"),
+    "Luca": ("2f6fc4", "3f82d8", "7cc4ff", "a8d8ff", "16253a", "223653", "345076"),
     "Dorado": ("a66a10", "be7d1a", "e8a532", "f0bd66", "2e2414", "42341d", "5e4a2a"),
 }
 COLOR = COLORS["Rojo"]
@@ -299,18 +301,59 @@ def style(color="Rojo"):
     global COLOR
     COLOR = COLORS.get(color, COLORS["Rojo"])
     css = re.sub("#(" + "|".join(COLORS["Rojo"]) + ")", lambda m: "#" + COLOR[COLORS["Rojo"].index(m[1])], STYLE)
+    if color == "Luca":  # además de los acentos, los fondos pasan de granate a azul hielo y Ayaka se asoma tras las listas
+        def blue(m):
+            h, li, s = colorsys.rgb_to_hls(*(int(m[1][i:i + 2], 16) / 255 for i in (0, 2, 4)))
+            if li > .3 or .1 < h < .9:
+                return m[0]
+            return "#" + "".join(f"{round(c * 255):02x}" for c in colorsys.hls_to_rgb(.6, li, min(s * 2, .5)))
+        css = re.sub("#([0-9a-f]{6})", blue, css)
+        css += "\nQWidget#empty{background:transparent}"
+        for sel, img in (("QListWidget,QTreeWidget", "panel"), ("QListWidget#home", "fondo")):
+            css += f"\n{sel}{{background-image:url({assets}/luca/{img}.png);background-repeat:no-repeat;background-position:bottom right;background-attachment:fixed}}"
     return css.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
 
 
+def asset(*name):
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets", *name)
+
+
 class VideoFrame(QFrame):
-    """Zona de vídeo: clic = pausa, doble clic = pantalla completa."""
+    """Zona de vídeo: clic = pausa, doble clic = pantalla completa. En el minireproductor, además, arrastrar mueve y los bordes redimensionan."""
     clicked, doubled = pyqtSignal(), pyqtSignal()
+    mini, swallow, press = False, False, None
+
+    def edges(self, p):
+        e, m = Qt.Edge(0), 10
+        for near, edge in ((p.x() < m, Qt.Edge.LeftEdge), (p.x() >= self.width() - m, Qt.Edge.RightEdge),
+                           (p.y() < m, Qt.Edge.TopEdge), (p.y() >= self.height() - m, Qt.Edge.BottomEdge)):
+            if near:
+                e |= edge
+        return e
+
+    def mousePressEvent(self, e):
+        self.swallow, self.press = False, None
+        if self.mini and e.button() == Qt.MouseButton.LeftButton:
+            edges = self.edges(e.position().toPoint())
+            if edges:
+                self.swallow = True
+                self.window().windowHandle().startSystemResize(edges)
+            else:
+                self.press = e.globalPosition().toPoint()
+
+    def mouseMoveEvent(self, e):
+        if self.press is not None and (e.globalPosition().toPoint() - self.press).manhattanLength() >= QApplication.startDragDistance():
+            self.press, self.swallow = None, True  # arrastrar no es un clic: no pausa
+            self.window().windowHandle().startSystemMove()
 
     def mouseReleaseEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
+        self.press = None
+        if e.button() == Qt.MouseButton.LeftButton and not self.swallow:
             self.clicked.emit()
+        self.swallow = False
 
     def mouseDoubleClickEvent(self, e):
+        self.swallow = True  # el segundo «soltar» del doble clic no debe pausar
         self.doubled.emit()
 
 
@@ -514,6 +557,7 @@ class Player(QMainWindow):
         self.want_next, self.cover_asked, self.aid_asked = False, set(), set()
         self.loading = False  # hay un episodio resolviéndose: VLC aún informa del estado del anterior
         self.was_max = False  # para volver de pantalla completa como estabas
+        self.mini, self.mini_geo, self.normal_geo = False, None, None
         self.go = False  # True = arrancar solo (siguiente episodio / cambio de calidad); si no, espera al botón ⏯
         self.inst = None
         self.player = None
@@ -529,7 +573,7 @@ class Player(QMainWindow):
         bl = QHBoxLayout(self.bar)
         bl.setContentsMargins(0, 0, 0, 0)
         self.brand = brand = self._btn(" AnimeR", self.go_home, "Inicio: tus series (vuelve a pulsar para volver al vídeo)", "brand")
-        brand.setIcon(QIcon(self.avatar()))
+        brand.setIcon(QIcon(self.avatar(self.st["color"])))
         brand.setIconSize(QSize(32, 32))
         brand.setCursor(Qt.CursorShape.PointingHandCursor)
         bl.addWidget(brand)
@@ -545,7 +589,7 @@ class Player(QMainWindow):
         self.video = VideoFrame()
         self.vclick = QTimer(self, singleShot=True, interval=220, timeout=lambda: self.toggle())
         self.video.clicked.connect(self.vclick.start)
-        self.video.doubled.connect(lambda: (self.vclick.stop(), self.fullscreen()))
+        self.video.doubled.connect(lambda: (self.vclick.stop(), self.toggle_mini() if self.mini else self.fullscreen()))
         self.video.setStyleSheet("background:#000;border-radius:10px")
         self.video.setMinimumSize(320, 180)
         self.video.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -706,7 +750,7 @@ class Player(QMainWindow):
             cb.setFixedWidth(w)
             flow.addWidget(cb)
         self.quality.view().setMinimumWidth(340)
-        group(tb("download", self.dl_dialog, "Descargar episodios…"), tb("fullscreen", self.fullscreen, "Pantalla completa (F)"))
+        group(tb("download", self.dl_dialog, "Descargar episodios…"), tb("mini", self.toggle_mini, "Minireproductor (V)"), tb("fullscreen", self.fullscreen, "Pantalla completa (F)"))
 
         left = QWidget()
         self.left_lay = ll = QVBoxLayout(left)
@@ -725,6 +769,7 @@ class Player(QMainWindow):
         self.home.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.home.customContextMenuRequested.connect(self.home_menu)
         self.empty = QWidget(self.home)
+        self.empty.setObjectName("empty")  # transparente en el tema Luca: si no, tapa a Ayaka
         ev = QVBoxLayout(self.empty)
         ev.addStretch(1)
         msg = QLabel("Todavía no estás viendo nada.\nLo que empieces aparecerá aquí para seguir donde lo dejaste.")
@@ -838,7 +883,8 @@ class Player(QMainWindow):
                      ("Down", "↓", "Bajar el volumen", lambda: self.vol.setValue(self.vol.value() - 5)),
                      ("M", "M", "Silencio", lambda: self.player.audio_toggle_mute()),
                      ("+", "+", "Más velocidad", lambda: self.step_speed(1)), ("-", "-", "Menos velocidad", lambda: self.step_speed(-1)),
-                     ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir de pantalla completa o del buscador", self.escape),
+                     ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir del minireproductor, de pantalla completa o del buscador", self.escape),
+                     ("V", "V", "Minireproductor: solo el vídeo, siempre encima (arrastra para moverlo)", self.toggle_mini),
                      ("Ctrl+L", "Ctrl + L", "Escribir en el buscador", self.focus_search), ("F1", "F1", "Ver estos atajos", self.show_keys))
         for seq, _, _, fn in self.keys:
             QShortcut(QKeySequence(seq), self, activated=fn)
@@ -876,8 +922,8 @@ class Player(QMainWindow):
             QTimer.singleShot(3000, lambda: self.check_update(False))
 
     @staticmethod
-    def avatar():
-        src = QPixmap(os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets", "icon.png"))
+    def avatar(color=""):
+        src = QPixmap(asset("luca", "face.png") if color == "Luca" else asset("icon.png"))
         out = QPixmap(96, 96)
         out.fill(Qt.GlobalColor.transparent)
         p = QPainter(out)
@@ -892,6 +938,29 @@ class Player(QMainWindow):
         p.end()
         return out
 
+    def cat_flash(self, times=3):
+        """Saludo del tema Luca: el gato en el centro, a fogonazos, con su vine boom."""
+        cat = QLabel(self, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        side = 320  # el original mide 128 px: más grande se ve borroso
+        cat.setGeometry(QRect(self.screen().geometry().center() - QPoint(side // 2, side // 2), QSize(side, side)))
+        cat.setPixmap(QPixmap(asset("luca", "gato.png")).scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        boom = self.inst.media_player_new()  # aparte: no toca el reproductor del episodio
+        sound = self.inst.media_new_path(asset("luca", "boom.mp3"))
+        def on(left):
+            boom.stop()
+            boom.set_media(sound)
+            boom.play()
+            cat.show()
+            QTimer.singleShot(450, lambda: off(left - 1))
+        def off(left):
+            cat.hide()
+            if left:
+                QTimer.singleShot(250, lambda: on(left))
+            else:
+                QTimer.singleShot(1200, lambda: (boom.stop(), boom.release(), cat.deleteLater()))  # deja sonar el último
+        on(times)
+        return cat
+
     def go_home(self):
         if self.stage.currentWidget() is self.home:
             if self.cur is not None:
@@ -905,7 +974,9 @@ class Player(QMainWindow):
     def sync_stage(self):
         page = self.stage.currentWidget()
         browsing = page is not self.video
-        self.ctrl.setVisible(not browsing and not self.isFullScreen())
+        if browsing and self.mini:
+            self.toggle_mini()
+        self.ctrl.setVisible(not browsing and not self.only_video())
         if hasattr(self, "sections"):
             self.sections.setVisible(browsing)
             self.sec_home.setChecked(page is self.home)
@@ -918,10 +989,14 @@ class Player(QMainWindow):
     def escape(self):
         if self.url.hasFocus() or self.sbox.hasFocus():
             return self.setFocus()  # vuelven a funcionar las teclas de una letra
-        if self.isFullScreen():
+        if self.mini:
+            self.toggle_mini()
+        elif self.isFullScreen():
             self.fullscreen()
 
     def focus_search(self):
+        if self.mini:
+            self.toggle_mini()
         if self.isFullScreen():
             self.fullscreen()
         self.url.setFocus()
@@ -1202,11 +1277,11 @@ class Player(QMainWindow):
     # --- Saltar intro ---
     def skip_tick(self):
         op, show = self.skippable(), False
-        if (op and not self.loading and self.stage.currentWidget() is self.video and self.isActiveWindow() and not self.isMinimized()
+        if (op and not self.mini and not self.loading and self.stage.currentWidget() is self.video and self.isActiveWindow() and not self.isMinimized()
                 and self.player.get_state() in (vlc.State.Playing, vlc.State.Paused)):
             t = self.player.get_time() / 1000
             show = op[0] - 2 <= t < min(op[0] + 10, op[1] - 1)
-        nxt = not show and self.near_end()
+        nxt = not show and not self.mini and self.near_end()
         if not (show or nxt):
             return self.skip.hide()
         recap = op is not None and op == (self.cur or {}).get("recap")
@@ -2130,7 +2205,7 @@ class Player(QMainWindow):
         self.save_pending()
 
     def show_dl(self):
-        self.dlstrip.setVisible(self.dl_busy and not self.isFullScreen())
+        self.dlstrip.setVisible(self.dl_busy and not self.only_video())
         if not self.dl_busy:
             return
         self.clear_error(self.dl_cur)
@@ -2355,16 +2430,78 @@ class Player(QMainWindow):
     def seek(self, ms):
         self.player.set_time(max(0, self.player.get_time() + ms))
 
-    def fullscreen(self):
-        on = not self.isFullScreen()
-        if on:
-            self.was_max = self.isMaximized()
+    def only_video(self):
+        return self.mini or self.isFullScreen()
+
+    def chrome(self, on):
+        """on=True deja solo el vídeo (pantalla completa y minireproductor)."""
         for w in (self.bar, self.ctrl, self.status, self.now):
             w.setVisible(not on)
         self.side.setVisible(not on and self.side_on)
+        self.dlstrip.setVisible(self.dl_busy and not on)
         self.root_lay.setContentsMargins(*((0, 0, 0, 0) if on else (14, 12, 14, 6)))
         for lay in (self.root_lay, self.left_lay):
             lay.setSpacing(0 if on else 10)
+        self.video.setStyleSheet(f"background:#000;border-radius:{0 if on else 10}px")
+
+    def toggle_mini(self):
+        """Ventana sin bordes, siempre encima y solo con el vídeo. Es la misma ventana: VLC sigue pintando donde estaba."""
+        on = not self.mini
+        if on and (self.cur is None or self.stage.currentWidget() is not self.video):
+            return self.status.showMessage("Abre un episodio para usar el minireproductor", 4000)
+        if on:
+            fs, keep = self.isFullScreen(), self.was_max  # recién salido de pantalla completa, isMaximized() aún no es fiable
+            if fs:
+                self.fullscreen()
+            self.was_max, self.normal_geo = keep if fs else self.isMaximized(), self.saveGeometry()
+            self.showNormal()
+        else:
+            self.mini_geo = self.geometry()
+        self.mini = self.video.mini = on
+        self.skip.hide()
+        self.chrome(on)
+        if not on:
+            self.ctrl.setVisible(self.stage.currentWidget() is self.video)
+        # flags en la ventana nativa, no en el widget: setWindowFlags la recrearía y VLC perdería dónde pintar
+        h = self.windowHandle()
+        extra = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        h.setFlags(h.flags() | extra if on else h.flags() & ~extra)
+        left = self.split.widget(0)
+        self.video.setMinimumSize(*((240, 135) if on else (320, 180)))
+        self.stage.setMinimumSize(*((240, 135) if on else (0, 0)))
+        left.setMinimumSize(*((240, 135) if on else (360, 0)))
+        self.setMinimumSize(*((240, 135) if on else (840, 480)))
+        if on:
+            a = self.screen().availableGeometry()
+            self.setGeometry(self.mini_geo or QRect(a.right() - 503, a.bottom() - 293, 480, 270))
+            self.video.setFocus()
+            self.fs_timer.start()
+        else:
+            self.fs_timer.stop()
+            self.video.unsetCursor()
+            self.restoreGeometry(self.normal_geo)
+            if self.was_max:
+                self.showMaximized()
+
+    def mini_cursor(self):
+        """Cursor de redimensionar en los bordes. Se sondea por lo mismo que en fs_tick: VLC se queda los movimientos."""
+        e, E = self.video.edges(self.video.mapFromGlobal(QCursor.pos())), Qt.Edge
+        side, tall = bool(e & (E.LeftEdge | E.RightEdge)), bool(e & (E.TopEdge | E.BottomEdge))
+        if side and tall:
+            fdiag = e in (E.LeftEdge | E.TopEdge, E.RightEdge | E.BottomEdge)
+            self.video.setCursor(Qt.CursorShape.SizeFDiagCursor if fdiag else Qt.CursorShape.SizeBDiagCursor)
+        elif side or tall:
+            self.video.setCursor(Qt.CursorShape.SizeHorCursor if side else Qt.CursorShape.SizeVerCursor)
+        else:
+            self.video.unsetCursor()
+
+    def fullscreen(self):
+        if self.mini:
+            self.toggle_mini()  # ya deja was_max como estaba antes del mini
+        elif not self.isFullScreen():
+            self.was_max = self.isMaximized()
+        on = not self.isFullScreen()
+        self.chrome(on)
         if on:  # solo la barra de tiempo pasa a la capa flotante
             self.osd.layout().addWidget(self.seekw)
         else:
@@ -2373,7 +2510,6 @@ class Player(QMainWindow):
         self.seekw.show()
         if not on:
             self.ctrl.setVisible(self.stage.currentWidget() is self.video)
-        self.video.setStyleSheet(f"background:#000;border-radius:{0 if on else 10}px")
         self.showFullScreen() if on else self.showMaximized() if self.was_max else self.showNormal()
         self.mouse_at, self.mouse_idle = QCursor.pos(), 0
         self.fs_timer.start() if on else self.fs_timer.stop()
@@ -2381,6 +2517,8 @@ class Player(QMainWindow):
     def fs_tick(self):
         """En pantalla completa la barra de tiempo sale encima del vídeo al mover el ratón y se va a los 1,5 s quieto."""
         # Se sondea el cursor: sobre la ventana nativa de VLC, Qt no recibe los eventos de movimiento.
+        if self.mini:
+            return self.mini_cursor()
         pos = QCursor.pos()
         busy = self.slider.isSliderDown() or QApplication.activePopupWidget() is not None or (
             self.osd.isVisible() and self.osd.geometry().contains(pos))
@@ -2501,13 +2639,13 @@ class Player(QMainWindow):
         config.save_settings(self.st)
         self.apply_voices()
         QApplication.instance().setStyleSheet(style(self.st["color"]))
-        self.brand.setIcon(QIcon(self.avatar()))
+        self.brand.setIcon(QIcon(self.avatar(self.st["color"])))
         self.fill_home()
         self.fill_dl()
         self.status.showMessage("Ajustes guardados", 3000)
 
     def closeEvent(self, e):
-        self.st.update(geometry=bytes(self.saveGeometry().toBase64()).decode(), volume=self.vol.value())
+        self.st.update(geometry=bytes((self.normal_geo if self.mini else self.saveGeometry()).toBase64()).decode(), volume=self.vol.value())
         config.save_settings(self.st)
         self.save_resume()
         if self.tray:
@@ -2578,4 +2716,6 @@ if __name__ == "__main__":
         sys.exit(self_check())
     w = Player()
     w.show()
+    if w.st["color"] == "Luca":
+        QTimer.singleShot(300, w.cat_flash)
     sys.exit(app.exec())

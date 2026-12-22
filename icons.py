@@ -14,6 +14,7 @@ SVG = {
     "fwd": '<path d="M19 8.5a8 8 0 1 0 1 4.5M19.5 3.5v5.2h-5.2"/>' + _TEN,
     "volume": f'<path {F} d="M4 9.5h3.5L12.5 5v14l-5-4.5H4z"/><path d="M16 9a4.2 4.2 0 0 1 0 6M18.5 6.5a7.8 7.8 0 0 1 0 11"/>',
     "download": '<path d="M12 3.5v11M7.5 10.5l4.5 4.5 4.5-4.5M5 20h14"/>',
+    "mini": '<path d="M3 5h18v14H3zM12 12h6v4h-6z"/>',
     "fullscreen": '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
     "settings": '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.7"/><circle cx="8" cy="17" r="2.7"/>',
     "refresh": '<path d="M20 11a8 8 0 0 0-14.5-3.5M4 13a8 8 0 0 0 14.5 3.500M5 3v5h5M19 21v-5h-5"/>',
