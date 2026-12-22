@@ -680,7 +680,7 @@ check("Luca pone a Ayaka de fondo", "luca/fondo.png" in css and "#110d0f" not in
 check("los demás temas no cambian", "luca" not in A.style("Rojo") and "#110d0f" in A.style("Rojo"))
 check("están las imágenes y el sonido", all(os.path.exists(A.asset("luca", n)) for n in ("face.png", "gato.png", "boom.mp3", "risa.png", "risa.mp3", "fondo.png", "panel.png")))
 w.inst = MagicMock()
-cat = w.cat_flash()
+cat = w.intro("Luca")
 boom = w.inst.media_player_new.return_value
 full = w.screen().geometry()
 check("empieza con el pantallazo azul, en silencio", "LUCA_DETECTED" in cat.text() and cat.geometry() == full and not boom.play.called)
@@ -689,7 +689,7 @@ check("el gato sale grande sin tapar la pantalla", full.height() * .7 < cat.heig
 QTest.qWait(7000)
 check("tres vine boom y la risa", boom.play.call_count == 4 and boom.release.call_count == 1)
 boom.reset_mock()
-cat = w.cat_flash()
+cat = w.intro("Luca")
 QTest.mouseClick(cat, Qt.MouseButton.LeftButton)
 QTest.qWait(2700)
 check("un clic lo corta", not boom.play.called and boom.release.call_count == 1)
@@ -708,6 +708,49 @@ w.fullscreen()
 w.showNormal()
 qt.processEvents()
 check("salir con el botón del sistema devuelve la interfaz", w.ctrl.isVisibleTo(w) and w.bar.isVisibleTo(w))
+
+css = A.style("Cris")
+check("Cris pone lo de Barbie de fondo", "cris/fondo.png" in css and "luca" not in css and "#110d0f" not in css)
+check("están las imágenes y el audio de Cris", all(os.path.exists(A.asset("cris", n)) for n in ("face.png", "fondo.png", "panel.png", "nah.mp3", "mano.png", "hola.mp3", "clap.mp3", "choque.png")))
+w.inst = MagicMock()
+w.sfx = None
+play = w.inst.media_player_new.return_value.play
+from unittest import mock
+def ajustes(color):
+    def dialog(st, parent, apply):
+        def run():
+            color and apply({"color": color})
+            check("mientras Ajustes sigue abierto no suena", play.call_count == before)
+        return MagicMock(exec=run)
+    before = play.call_count
+    with mock.patch.object(A, "SettingsDialog", dialog):
+        w.settings()
+    return play.call_count - before
+check("al cerrar Ajustes tras aplicar Cris suena", ajustes("Cris") == 1)
+check("cerrar sin aplicar no suena", ajustes("") == 0)
+check("con otro color no suena", ajustes("Rojo") == 0)
+
+boom = w.inst.media_player_new.return_value
+boom.reset_mock()
+boom.get_state.return_value, boom.get_time.return_value = vlc.State.Playing, 0
+w.inst.media_new_path.reset_mock()
+man = w.intro("Cris")
+wide = man.width()
+hand = man.pixmap().cacheKey()
+names = lambda: [Path(c.args[0]).name for c in w.inst.media_new_path.call_args_list]
+QTest.qWait(400)
+check("no choca hasta que acaba el saludo", names() == ["hola.mp3"])
+boom.play.side_effect = lambda: setattr(boom.get_state, "return_value", vlc.State.Playing)  # el clap ya no está «terminado»
+boom.get_state.return_value = vlc.State.Ended
+QTest.qWait(100)
+check("el clap suena y la imagen espera al golpe", names() == ["hola.mp3", "clap.mp3"] and man.pixmap().cacheKey() == hand)
+boom.get_time.return_value = 10
+QTest.qWait(100)
+check("al sonar cambia a las manos chocadas", man.pixmap().cacheKey() != hand)
+QTest.qWait(2000)
+heard = [Path(c.args[0]).name for c in w.inst.media_new_path.call_args_list]
+check("Cris: saludo y luego el clap", heard == ["hola.mp3", "clap.mp3"] and w.inst.media_player_new.return_value.release.call_count == 1)
+check("la mano no tapa la pantalla", 0 < wide < w.screen().geometry().width())
 
 assert not failed, failed
 print("OK")

@@ -203,9 +203,11 @@ COLORS = {
     "Verde": ("15803d", "1c9a4b", "2fbf63", "6fda96", "142a1d", "1f3d2b", "305740"),
     "Rosa": ("db2777", "ea4290", "ff5ca8", "ff8fc3", "341725", "492436", "65374e"),
     "Luca": ("2f6fc4", "3f82d8", "7cc4ff", "a8d8ff", "16253a", "223653", "345076"),
+    "Cris": ("e0218a", "ee3a9d", "ff4fb0", "ff8fcd", "4a1535", "641f48", "86305f"),
     "Dorado": ("a66a10", "be7d1a", "e8a532", "f0bd66", "2e2414", "42341d", "5e4a2a"),
 }
 COLOR = COLORS["Rojo"]
+THEMES = {"Luca": (.6, 1, .5), "Cris": (.91, 1.5, .65)}  # tono, luz y saturación de los fondos; sus imágenes, en assets/<nombre>
 
 
 STYLE = """
@@ -301,16 +303,18 @@ def style(color="Rojo"):
     global COLOR
     COLOR = COLORS.get(color, COLORS["Rojo"])
     css = re.sub("#(" + "|".join(COLORS["Rojo"]) + ")", lambda m: "#" + COLOR[COLORS["Rojo"].index(m[1])], STYLE)
-    if color == "Luca":  # además de los acentos, los fondos pasan de granate a azul hielo y Ayaka se asoma tras las listas
-        def blue(m):
+    if color in THEMES:  # además de los acentos, se tiñen los fondos y el dibujo del tema se asoma tras las listas
+        hue, light, sat = THEMES[color]
+
+        def tint(m):
             h, li, s = colorsys.rgb_to_hls(*(int(m[1][i:i + 2], 16) / 255 for i in (0, 2, 4)))
             if li > .3 or .1 < h < .9:
                 return m[0]
-            return "#" + "".join(f"{round(c * 255):02x}" for c in colorsys.hls_to_rgb(.6, li, min(s * 2, .5)))
-        css = re.sub("#([0-9a-f]{6})", blue, css)
+            return "#" + "".join(f"{round(c * 255):02x}" for c in colorsys.hls_to_rgb(hue, li * light, min(s * 2, sat)))
+        css = re.sub("#([0-9a-f]{6})", tint, css)
         css += "\nQWidget#empty{background:transparent}"
         for sel, img in (("QListWidget,QTreeWidget", "panel"), ("QListWidget#home", "fondo")):
-            css += f"\n{sel}{{background-image:url({assets}/luca/{img}.png);background-repeat:no-repeat;background-position:bottom right;background-attachment:fixed}}"
+            css += f"\n{sel}{{background-image:url({assets}/{color.lower()}/{img}.png);background-repeat:no-repeat;background-position:bottom right;background-attachment:fixed}}"
     return css.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
 
 
@@ -925,7 +929,7 @@ class Player(QMainWindow):
 
     @staticmethod
     def avatar(color=""):
-        src = QPixmap(asset("luca", "face.png") if color == "Luca" else asset("icon.png"))
+        src = QPixmap(asset(color.lower(), "face.png") if color in THEMES else asset("icon.png"))
         out = QPixmap(96, 96)
         out.fill(Qt.GlobalColor.transparent)
         p = QPainter(out)
@@ -940,13 +944,13 @@ class Player(QMainWindow):
         p.end()
         return out
 
-    def cat_flash(self):
-        """Saludo del tema Luca: pantallazo azul de mentira, tres fogonazos del gato y el gato riéndose. Un clic lo corta."""
+    def intro(self, theme):
+        """Saludo al abrir. Luca: pantallazo azul de mentira, tres fogonazos del gato y el gato riéndose. Cris: un men
+        saluda, ofrece la mano y choca. Un clic lo corta."""
         full = self.screen().geometry()
-        side = int(full.height() * .8)
-        box = QRect(full.center() - QPoint(side // 2, side // 2), QSize(side, side))
         cat = QLabel(self, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         cat.setWordWrap(True)
+        cat.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # los recortes flotan sobre lo que haya detrás
         timer = QTimer(cat, singleShot=True)
         boom = self.inst.media_player_new()  # aparte: no toca el reproductor del episodio
 
@@ -957,17 +961,29 @@ class Player(QMainWindow):
             cat.setGeometry(full)
             cat.show()
 
-        def meme(image, sound):
+        def meme(image, sound, size=.8):
             cat.hide()
-            cat.setStyleSheet("")
-            cat.setGeometry(box)
-            cat.setPixmap(QPixmap(asset("luca", image)).scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            boom.stop()
-            boom.set_media(self.inst.media_new_path(asset("luca", sound)))
-            boom.play()
+            cat.setStyleSheet("background:transparent")
+            pm = QPixmap(asset(theme.lower(), image)).scaled(int(full.width() * size), int(full.height() * size),
+                                                            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            cat.setGeometry(QRect(full.center() - QPoint(pm.width() // 2, pm.height() // 2), pm.size()))
+            cat.setPixmap(pm)
+            if sound:
+                play(sound)
             cat.show()
 
-        steps = [(2500, bsod)] + [(450, lambda: meme("gato.png", "boom.mp3")), (250, cat.hide)] * 3 + [(3600, lambda: meme("risa.png", "risa.mp3"))]
+        def play(sound):
+            boom.stop()
+            boom.set_media(self.inst.media_new_path(asset(theme.lower(), sound)))
+            boom.play()
+
+        # cada paso: (cuánto dura, qué hace). La duración son ms o una condición del audio, para ir clavado al sonido
+        ended, started = lambda: boom.get_state() == vlc.State.Ended, lambda: boom.get_time() > 0 or ended()
+        if theme == "Cris":  # mano tendida mientras saluda; al acabar, clap, y las manos chocan justo cuando empieza a sonar
+            steps = [(ended, lambda: meme("mano.png", "hola.mp3", .65)), (started, lambda: play("clap.mp3")),
+                     (1500, lambda: meme("choque.png", None, .65))]
+        else:
+            steps = [(2500, bsod)] + [(450, lambda: meme("gato.png", "boom.mp3")), (250, cat.hide)] * 3 + [(3600, lambda: meme("risa.png", "risa.mp3"))]
 
         def end(_=None):
             timer.stop()
@@ -977,12 +993,19 @@ class Player(QMainWindow):
             cat.hide()
             cat.deleteLater()
 
+        until, waited = None, 0
+
         def advance():
+            nonlocal until, waited
+            if until and not until() and waited < 8000:  # tope por si VLC no llega a reproducir
+                waited += 20
+                return timer.start(20)
             if not steps:
                 return end()
-            ms, fn = steps.pop(0)
+            wait, fn = steps.pop(0)
             fn()
-            timer.start(ms)
+            until, waited = (wait, 0) if callable(wait) else (None, 0)
+            timer.start(20 if until else wait)
 
         timer.timeout.connect(advance)
         cat.mousePressEvent = end
@@ -2667,9 +2690,6 @@ class Player(QMainWindow):
             QMessageBox.critical(None, "AnimeR", f"No se pudo aplicar la actualización: {e}")
         QApplication.quit()
 
-    def settings(self):
-        SettingsDialog(self.st, self, self.apply_settings).exec()
-
     def apply_settings(self, new):
         self.st = {**self.st, **new}
         config.save_settings(self.st)
@@ -2679,6 +2699,16 @@ class Player(QMainWindow):
         self.fill_home()
         self.fill_dl()
         self.status.showMessage("Ajustes guardados", 3000)
+        self.farewell = self.st["color"] == "Cris"  # suena al cerrar Ajustes, no al aplicar
+
+    def settings(self):
+        self.farewell = False
+        SettingsDialog(self.st, self, self.apply_settings).exec()
+        if self.farewell:
+            self.sfx = getattr(self, "sfx", None) or self.inst.media_player_new()  # aparte: no toca el episodio
+            self.sfx.stop()
+            self.sfx.set_media(self.inst.media_new_path(asset("cris", "nah.mp3")))
+            self.sfx.play()
 
     def closeEvent(self, e):
         self.st.update(geometry=bytes((self.normal_geo if self.mini else self.saveGeometry()).toBase64()).decode(), volume=self.vol.value())
@@ -2752,6 +2782,6 @@ if __name__ == "__main__":
         sys.exit(self_check())
     w = Player()
     w.show()
-    if w.st["color"] == "Luca":
-        QTimer.singleShot(300, w.cat_flash)
+    if w.st["color"] in THEMES:
+        QTimer.singleShot(300, lambda: w.intro(w.st["color"]))
     sys.exit(app.exec())
