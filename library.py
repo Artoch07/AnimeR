@@ -48,7 +48,9 @@ def _safe(s):
 
 def dest(ep):
     """Ruta (sin extensión) donde guardar el episodio: descargas/<serie>/<título>-<hash corto>."""
-    return config.DOWNLOADS / _safe(ep.get("show") or "sin_serie") / f"{_safe(ep['title'])}-{hashlib.sha1(key(ep).encode()).hexdigest()[:6]}"
+    p = config.DOWNLOADS / _safe(ep.get("show") or "sin_serie") / f"{_safe(ep['title'])}-{hashlib.sha1(key(ep).encode()).hexdigest()[:6]}"
+    old = get(ep)  # al volver a descargar no se pisa el que ya tienes (puede estar sonando) hasta que el nuevo termine
+    return p.with_name(p.name + "-2") if old and Path(old["path"]).stem == p.name else p
 
 
 def sha256(path):

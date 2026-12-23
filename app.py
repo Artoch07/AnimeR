@@ -502,8 +502,14 @@ class DownloadDialog(QDialog):
         f.addRow("Cuántos, desde el actual", self.count)
         f.addRow(QLabel("…o marca a mano los que quieras:"))
         f.addRow(self.list)
+        self.engine = QComboBox()
+        self.engine.addItem("Automático")
+        f.addRow("Motor de descarga", self.engine)
         f.addRow(self.info)
         f.addRow(bb)
+        self.engine.currentIndexChanged.connect(self.estimate)
+        if parent and self.eps:  # los motores se ven en la página del primer episodio
+            parent.run(S.engines, lambda res: self.engine.addItems(dict.fromkeys(res[1])), st, dict(self.eps[0]), bad=lambda m: None)
         self.count.valueChanged.connect(self.pick)
         self.list.itemChanged.connect(self.estimate)
         self.pick(self.count.value())
@@ -516,10 +522,11 @@ class DownloadDialog(QDialog):
         self.estimate()
 
     def chosen(self):
-        return [e for k, e in enumerate(self.eps) if self.list.item(k).checkState() == Qt.CheckState.Checked]
+        extra = {"engine": self.engine.currentText()} if self.engine.currentIndex() > 0 else {}
+        return [{**e, **extra} if extra else e for k, e in enumerate(self.eps) if self.list.item(k).checkState() == Qt.CheckState.Checked]
 
     def estimate(self):
-        new = [e for e in self.chosen() if not lib.get(e)]
+        new = [e for e in self.chosen() if e.get("engine") or not lib.get(e)]
         ent = lib.entries().values()
         used, cap = lib.total(), self.st["max_total_gb"] << 30
         txt = f"{len(new)} por descargar · usado {used / 2**30:.1f} de {self.st['max_total_gb']} GB"
@@ -530,6 +537,8 @@ class DownloadDialog(QDialog):
             warn = used + est > cap
         if warn:
             txt += f"\nAtención: superarías el límite total: al llegar al tope las descargas se detienen (puedes subirlo en Ajustes)"
+        if old := sum(1 for e in new if lib.get(e)):
+            txt += f"\n{old} ya descargado(s): se sustituirán cuando termine el nuevo"
         self.info.setText(txt)
         self.info.setStyleSheet("color:#c0392b" if warn else "")
 
@@ -831,11 +840,15 @@ class Player(QMainWindow):
         # ventana propia, como la capa de pantalla completa: un widget normal quedaría debajo del vídeo de VLC
         self.skip = QPushButton("Saltar intro  »", self)
         self.skip.setObjectName("skip")
-        self.skip.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.skip.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.skip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.skip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.skip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back = QPushButton("Vista normal", self)
+        self.back.setObjectName("skip")
+        self.back.clicked.connect(self.normal_view)
+        for b in (self.skip, self.back):  # flotan sobre el vídeo sin quitar el foco
+            b.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+            b.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            b.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.skip.clicked.connect(self.skip_click)
         self.status = self.statusBar()
         self.dlstrip = QFrame()  # descarga en curso, solo mientras descarga
@@ -1246,11 +1259,16 @@ class Player(QMainWindow):
         self.clear_error(ep)
         qidx = ep.get("qsel", qidx) if ep["qualities"] else 0  # la opción que realmente resolvió prepare (preferencia o elegida)
         qs = ep["qualities"] or [("Local", url)]
-        self.fill_quality(ep, qs, min(qidx, len(qs) - 1))
+        e = lib.get(ep)
+        local = bool(e) and url == e["path"]
+        self.fill_quality(ep, qs, -1 if local else min(qidx, len(qs) - 1), local)
+        if local and ep["qualities"] is None and ep.get("html"):  # descargado: los demás reproductores se buscan aparte
+            self.run(S.engines, lambda res, t=token: self.got_players(t, res[0]), self.st, dict(ep), bad=lambda m: None)
         media = self.inst.media_new(self.gw.register(url, ep.get("referer"))) if url.startswith("https://") else self.inst.media_new_path(url)
         self.player.set_media(media)
         self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[self.speed.currentIndex()])
-        self.run(S.probe_res, lambda res, t=token, n=min(qidx, len(qs) - 1): self.show_res(t, n, res), media.get_mrl() if url.startswith("https://") else url)
+        if not local:  # la resolución de tu archivo no es la de ningún reproductor
+            self.run(S.probe_res, lambda res, t=token, n=min(qidx, len(qs) - 1): self.show_res(t, n, res), media.get_mrl() if url.startswith("https://") else url)
         go, self.go = self.go and self.stage.currentWidget() is self.video, False
         self.hold = not go  # se abre el vídeo ya (barra y calidad usables) y se deja en pausa en el primer fotograma
         self.player.audio_set_mute(self.hold)
@@ -1279,15 +1297,26 @@ class Player(QMainWindow):
                 "--no-media-library", "--network-caching=5000", "--no-lua", "--no-sub-autodetect-file"]
         return args
 
-    def fill_quality(self, ep, qs, current):
-        """Los servidores del episodio y, al final, las descargas de reserva (no se pueden ver en directo)."""
+    def got_players(self, token, filled):
+        if token == self.token:
+            self.cur.update({k: filled[k] for k in ("qualities", "subs", "mega", "hls", "dl") if k in filled})
+            self.fill_quality(self.cur, filled["qualities"] or [], -1, True)
+            self.update_now()
+
+    def fill_quality(self, ep, qs, current, local=False):
+        """Los servidores del episodio, tu descarga si la hay y, al final, las reservas (no se pueden ver en directo)."""
+        if local:
+            qs = [q for q in qs if q[0] != "Local"]
         self.quality.clear()
         self.quality.addItems([f"{q} · {ep.get('res', {})[n]}" if n in ep.get("res", {}) else q for n, (q, _) in enumerate(qs)])
         self.qbase = [q for q, _ in qs]
-        self.alts = [] if lib.get(ep) else S.alternatives(self.st, ep)
-        for kind, lang, _ in self.alts:
-            self.quality.addItem(f"⬇ {'Doblado' if lang == 'DUB' else 'Subtitulado'} · {kind} (descargar y ver)")
-        self.quality.setCurrentIndex(current)
+        self.mine = bool(lib.get(ep))
+        if self.mine:
+            self.quality.addItem("En tu PC (descargado)")
+        self.alts = S.alternatives(self.st, ep)
+        for alt in self.alts:
+            self.quality.addItem(f"⬇ {S.engine_name(alt)} (descargar y {'sustituir' if self.mine else 'ver'})")
+        self.quality.setCurrentIndex(len(self.qbase) if local else current)
 
     def offer_alternatives(self, ep, qs):
         self.status.clearMessage()
@@ -1301,6 +1330,7 @@ class Player(QMainWindow):
             return self.status.showMessage("Este episodio ya se está descargando", 5000)
         self.dlq = [e for e in self.dlq if lib.key(e) != k]  # la elección a mano sustituye a lo que hubiera en cola
         self.play_when_ready = k
+        ep.pop("online", None)  # al terminar se pone lo recién bajado
         self.enqueue({**ep, "via": list(alt)})
         self.status.showMessage(f"Descargando por {alt[0]}: se pondrá solo al terminar", 8000)
 
@@ -1308,9 +1338,14 @@ class Player(QMainWindow):
         """Cambia de idioma/servidor y lo recuerda para los siguientes episodios."""
         if not self.on_list():
             return self.status.showMessage("Abre de nuevo la serie para cambiar la calidad", 4000)
+        if self.mine and q == len(self.qbase):
+            self.cur.pop("online", None)
+            self.go = True
+            return self.play(self.i, 0, self.player.get_time())
         if q >= len(self.qbase):
-            return self.download_via(self.alts[q - len(self.qbase)])
-        if q < len(self.qbase) and self.qbase[q] != "Local":
+            return self.download_via(self.alts[q - len(self.qbase) - self.mine])
+        self.cur["online"] = True
+        if self.qbase[q] != "Local":
             self.st["pref_q"] = self.qbase[q]
             config.save_settings(self.st)
         self.go = True
@@ -1718,22 +1753,12 @@ class Player(QMainWindow):
         series = self.series_of(sh)
         return {k: e["show"] for k, e in (lib.entries() if ents is None else ents).items() if k.startswith("https://") and self.series_of({"url": k}) == series}
 
-    def next_local(self, sh):
-        """El episodio que toca (el último abierto o, si ya lo viste, el siguiente), si está descargado."""
-        url = sh["url"]
-        if sh["eps"].get(url, {}).get("seen") and (n := re.search(r"(\d+)/?$", url)):
-            url = url[:n.start()] + str(int(n[1]) + 1)
-        have = self.downloaded(sh)
-        return (have[url], url) if url in have else None
-
     def home_open(self, it):
         d = it.data(Qt.ItemDataRole.UserRole)
         if d and d[0] == "":  # serie solo descargada, sin historial
             return self.open_local(d[1])
         sh = self.hist.get(d[0], {}).get(d[1]) if d else None
         if sh:
-            if local := self.next_local(sh):
-                return self.open_local(*local)
             self.want, self.want_next = sh["url"], True
             self.url.setText(self.series_of(sh))
             self.load()
@@ -2119,8 +2144,15 @@ class Player(QMainWindow):
 
     # --- Descargas / biblioteca ---
     def enqueue(self, ep):
+        chosen = ep.get("engine") or ep.get("via")  # elegido a mano: vale aunque ya esté descargado
+        if chosen and ep.get("html"):
+            ep = {x: y for x, y in ep.items() if x != "key"}
         k = lib.key(ep)
-        if ep.get("open") or ep.get("key") or not k or lib.get(ep) or any(lib.key(q) == k for q in self.dlq) or (self.dl_busy and lib.key(self.dl_cur) == k):
+        if chosen and self.dl_busy and lib.key(self.dl_cur) == k:
+            return self.status.showMessage("Este episodio ya se está descargando", 5000)
+        if chosen:
+            self.dlq = [q for q in self.dlq if lib.key(q) != k]
+        if ep.get("open") or ep.get("key") or not k or (not chosen and lib.get(ep)) or any(lib.key(q) == k for q in self.dlq) or (self.dl_busy and lib.key(self.dl_cur) == k):
             return
         self.failed = [q for q in self.failed if lib.key(q) != k]
         self.dlq.append(ep)
@@ -2166,7 +2198,11 @@ class Player(QMainWindow):
         self.status.showMessage("Descarga pendiente: hace falta ffmpeg", 8000)
 
     def dl_done(self, ep, res):
+        old = lib.get(ep)
         lib.add(ep, *res)
+        if old and old["path"] != res[0]:  # sustituido por otra fuente
+            self.trash_add(old["path"])
+            self.trash_try()
         self.dl_busy = False
         self.fill_dl()
         used, cap = lib.total(), self.st["max_total_gb"] << 30
@@ -2227,7 +2263,7 @@ class Player(QMainWindow):
 
     def offer_pending(self):
         """Al abrir: continuar o borrar lo que se quedó sin terminar."""
-        items = self.failed = [e for e in self.failed if not lib.get(e)]  # los ya terminados se olvidan
+        items = self.failed = [e for e in self.failed if e.get("engine") or e.get("via") or not lib.get(e)]  # los ya terminados se olvidan
         self.save_pending()
         if not items or self.dl_busy or any(self.in_use(S.part_files(lib.dest(e))[0]) for e in items):
             return
@@ -2306,27 +2342,23 @@ class Player(QMainWindow):
             m.addAction("Descargar serie…", lambda _=False: self.dl_series(e["open"]))
             self.bm_submenu(m, e["title"], e["open"], e.get("cover", ""))
             return m.exec(self.list.viewport().mapToGlobal(pos))
-        m.addAction("Descargar este episodio", lambda: self.enqueue(self.eps[r]))
+        m.addAction("Descargar este episodio…", lambda _=False: self.dl_dialog(r, 1))
         m.addAction("Descargar varios episodios… (cuántos / cuáles)", self.dl_dialog)
-        m.addAction(f"Descargar toda la serie / temporada ({len(self.eps)})", self.dl_all)
+        m.addAction(f"Descargar toda la serie / temporada ({len(self.eps)})…", lambda _=False: self.dl_dialog(0, len(self.eps)))
         m.addAction("Cancelar descargas", self.dl_cancel)
         e0 = self.eps[0]
         if e0.get("series_url"):
             self.bm_submenu(m, e0.get("show") or e0["series_url"], e0["series_url"], e0.get("cover", ""))
         m.exec(self.list.viewport().mapToGlobal(pos))
 
-    def dl_dialog(self):
-        if not self.eps or self.eps[0].get("open") or self.eps[0].get("key"):
+    def dl_dialog(self, start=None, count=None):
+        if not self.eps or self.eps[0].get("open") or (self.eps[0].get("key") and not self.eps[0].get("html")):
             return self.status.showMessage("Abre primero una serie para elegir qué descargar", 4000)
-        d = DownloadDialog(self.eps, max(self.i, 0), self.st, self)
+        d = DownloadDialog(self.eps, max(self.i, 0) if start is None or start is False else start, self.st, self)
+        if count:
+            d.count.setValue(count)
         if d.exec():
             for e in d.chosen():
-                self.enqueue(e)
-
-    def dl_all(self):
-        if QMessageBox.question(self, "Descargar todo", f"Se descargarán {len(self.eps)} episodios uno tras otro "
-                                f"(hasta {self.st['max_total_gb']} GB en total). ¿Continuar?") == QMessageBox.StandardButton.Yes:
-            for e in self.eps:
                 self.enqueue(e)
 
     def fill_dl(self):
@@ -2488,6 +2520,7 @@ class Player(QMainWindow):
 
     def chrome(self, on):
         """on=True deja solo el vídeo (pantalla completa y minireproductor)."""
+        self.back.hide()
         for w in (self.bar, self.ctrl, self.status, self.now):
             w.setVisible(not on)
         self.side.setVisible(not on and self.side_on)
@@ -2536,6 +2569,19 @@ class Player(QMainWindow):
             if self.was_max:
                 self.showMaximized()
 
+    def normal_view(self):
+        self.toggle_mini() if self.mini else self.fullscreen()
+        self.raise_()
+        self.activateWindow()  # el botón no acepta foco: sin esto el teclado se quedaría en la otra app
+
+    def show_back(self, on):
+        """Botón arriba a la derecha del vídeo para salir del minireproductor o de la pantalla completa."""
+        if not on:
+            return self.back.hide()
+        self.back.resize(self.back.sizeHint())
+        self.back.move(self.video.mapToGlobal(QPoint(self.video.width() - self.back.width() - 12, 12)))
+        self.back.show()
+
     def mini_cursor(self):
         """Cursor de redimensionar en los bordes. Se sondea por lo mismo que en fs_tick: VLC se queda los movimientos."""
         e, E = self.video.edges(self.video.mapFromGlobal(QCursor.pos())), Qt.Edge
@@ -2577,10 +2623,11 @@ class Player(QMainWindow):
         """En pantalla completa la barra de tiempo sale encima del vídeo al mover el ratón y se va a los 1,5 s quieto."""
         # Se sondea el cursor: sobre la ventana nativa de VLC, Qt no recibe los eventos de movimiento.
         if self.mini:
+            self.show_back(not self.isMinimized() and self.frameGeometry().contains(QCursor.pos()))
             return self.mini_cursor()
         pos = QCursor.pos()
         busy = self.slider.isSliderDown() or QApplication.activePopupWidget() is not None or (
-            self.osd.isVisible() and self.osd.geometry().contains(pos))
+            self.osd.isVisible() and self.osd.geometry().contains(pos) or self.back.isVisible() and self.back.geometry().contains(pos))
         if pos != self.mouse_at or busy:
             self.mouse_at, self.mouse_idle = pos, 0
             if not self.osd.isVisible() and self.isActiveWindow():
@@ -2591,6 +2638,7 @@ class Player(QMainWindow):
             self.mouse_idle += 1
             if self.mouse_idle >= 15:
                 self.osd.hide()
+        self.show_back(self.osd.isVisible())
 
     def tick(self):
         state = self.player.get_state()
@@ -2782,6 +2830,5 @@ if __name__ == "__main__":
         sys.exit(self_check())
     w = Player()
     w.show()
-    if w.st["color"] in THEMES:
-        QTimer.singleShot(300, lambda: w.intro(w.st["color"]))
+    # la animación de arranque de Luca y Cris (w.intro) está desactivada a petición: se conserva el código
     sys.exit(app.exec())

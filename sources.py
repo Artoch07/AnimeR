@@ -752,7 +752,7 @@ def prepare(st, ep, qidx=0, pref=None):
 
 def resolve(st, ep, qidx=0, pref=None):
     """Archivo local verificado (mismo hash) si existe; si no, el flujo remoto."""
-    e = library.get(ep)
+    e = None if ep.get("online") else library.get(ep)  # "online": elegiste un reproductor aunque lo tengas descargado
     if e:
         if library.verify(e):
             return e["path"]
@@ -906,6 +906,18 @@ def alternatives(st, ep):
             for lang, u in sorted(ep.get(key) or [], key=lambda q: (q[0] == "DUB") != dub)]
 
 
+def engine_name(alt):
+    return f"{'Doblado' if alt[1] == 'DUB' else 'Subtitulado'} · {alt[0]}"
+
+
+def engines(st, ep):
+    """(servidores, reservas) con los que se puede ver o descargar el episodio; no toca el que se le pasa."""
+    ep = dict(ep)
+    if ep["qualities"] is None and ep.get("html"):
+        _html_fill(ep, _parse(st, ep["html"]), ep["html"])
+    return ep, [q for q, _ in ep["qualities"] or []] + [engine_name(a) for a in alternatives(st, ep)]
+
+
 def _fallback(st, ep, dest, stop, on_bytes, errors):
     if ep.get("via"):  # elegido a mano
         kind, lang, url = ep["via"]
@@ -934,15 +946,25 @@ def save(st, ep, qidx=0, stop=None, on_bytes=None):
     """Descarga el episodio a la biblioteca; devuelve (ruta, sha256)."""
     need_ffprobe()  # fuera del try: ningún otro servidor lo arregla
     dest = library.dest(ep)
+    qidx = None
+    if name := ep.get("engine"):  # elegido al descargar: ese o ninguno
+        filled, names = engines(st, ep)
+        if name not in names:
+            raise ValueError(f"Este episodio no tiene «{name}». Disponibles: {', '.join(names) or 'ninguno'}")
+        ep.update(filled)
+        if via := next((a for a in alternatives(st, ep) if engine_name(a) == name), None):
+            out = _fallback(st, {**ep, "via": list(via)}, dest, stop, on_bytes, [])
+            return out, library.sha256(out)
+        qidx = names.index(name)
     try:
         if ep.get("via"):
             if ep.get("html"):
                 _html_fill(ep, _parse(st, ep["html"]), ep["html"])
             out = _fallback(st, ep, dest, stop, on_bytes, [])
             return out, library.sha256(out)
-        out = _prepare_any(st, ep)
+        out = _prepare_any(st, ep) if qidx is None else prepare(st, ep, qidx)
     except Exception as e:  # ningún servidor de vídeo: quedan las descargas de reserva
-        if ep.get("via") or not alternatives(st, ep):
+        if ep.get("via") or qidx is not None or not alternatives(st, ep):
             raise
         out = _fallback(st, ep, dest, stop, on_bytes, [str(e)])
         return out, library.sha256(out)

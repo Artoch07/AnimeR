@@ -469,12 +469,13 @@ w.fill_home()
 check("serie solo descargada sale en inicio", w.home.count() == 1 and w.home.item(0).data(Qt.ItemDataRole.UserRole) == ("", "Z"))
 sh = {"url": "https://animeav1.com/media/z/8", "eps": {"https://animeav1.com/media/z/8": {"seen": True, "title": "Episodio 8"}}}
 w.hist = {"animeav1.com": {"Z": sh}}
-check("toca el siguiente y está descargado", w.next_local(sh) == ("Z", half["html"]))
 opened = []
 real_local, w.open_local = w.open_local, lambda *a: opened.append(a)
+real_load, w.load = w.load, lambda: opened.append("web")
 w.fill_home()
 w.home_open(w.home.item(0))
-check("un clic abre el archivo local", opened == [("Z", half["html"])] and w.home.count() == 1)
+check("un clic abre la serie en la web, no la lista de descargas", opened == ["web"] and w.home.count() == 1)
+w.load = real_load
 w.open_local = real_local
 lib.forget(lib.key(half))
 video.unlink()
@@ -669,6 +670,22 @@ w.vclick.stop()
 check("doble clic vuelve a la ventana sin pausar", not w.mini and not taps)
 check("al salir vuelve la interfaz", all(x.isVisibleTo(w) for x in chrome) and w.minimumWidth() == 840 and w.width() >= 840)
 w.toggle_mini()
+real_pos = A.QCursor.pos
+A.QCursor.pos = staticmethod(lambda: w.frameGeometry().center())
+w.fs_tick()
+check("el mini ofrece volver a la vista normal", w.back.isVisible())
+A.QCursor.pos = staticmethod(lambda: w.frameGeometry().bottomRight() + A.QPoint(50, 50))
+w.fs_tick()
+check("el botón se va al sacar el ratón", not w.back.isVisible())
+A.QCursor.pos = real_pos
+w.show_back(True)
+w.back.click()
+check("el botón vuelve a la vista normal", not w.mini and not w.back.isVisible())
+w.fullscreen()
+w.show_back(True)
+w.back.click()
+check("el botón también sale de pantalla completa", not w.fs and not w.back.isVisible())
+w.toggle_mini()
 w.stage.setCurrentWidget(w.home)
 check("ir a la portada saca del mini", not w.mini)
 w.toggle_mini()
@@ -751,6 +768,70 @@ QTest.qWait(2000)
 heard = [Path(c.args[0]).name for c in w.inst.media_new_path.call_args_list]
 check("Cris: saludo y luego el clap", heard == ["hola.mp3", "clap.mp3"] and w.inst.media_player_new.return_value.release.call_count == 1)
 check("la mano no tapa la pantalla", 0 < wide < w.screen().geometry().width())
+
+# descargado: siguen los reproductores, y se puede volver a bajar con el motor que elijas
+page = {"title": "Episodio 1", "show": "M", "html": "https://animeav1.com/media/m/1", "subs": [], "mega": [("SUB", "https://mega.nz/file/a#b")],
+        "qualities": [("Subtitulado · MP4Upload", "https://www.mp4upload.com/embed-x.html")]}
+mine = config.DOWNLOADS / "M" / (lib.dest(page).name + ".mp4")
+mine.parent.mkdir(parents=True, exist_ok=True)
+mine.write_bytes(b"v")
+lib.add(page, str(mine), lib.sha256(mine))
+check("volver a descargar no pisa lo que ya tienes", lib.dest(page).name == mine.stem + "-2")
+real_prepare, S.prepare = S.prepare, lambda st, ep, q=0, p=None: "https://web"
+check("descargado suena el archivo", S.resolve(w.st, dict(page)) == str(mine))
+check("si eliges reproductor, suena el de la web", S.resolve(w.st, {**page, "online": True}) == "https://web")
+S.prepare = real_prepare
+w.cur = dict(page)
+w.fill_quality(w.cur, page["qualities"], -1, True)
+items = [w.quality.itemText(n) for n in range(w.quality.count())]
+check("el selector muestra reproductores, tu descarga y reservas", items == ["Subtitulado · MP4Upload", "En tu PC (descargado)", "⬇ Subtitulado · Mega (descargar y sustituir)"] and w.quality.currentIndex() == 1)
+check("motores disponibles", S.engines(w.st, page)[1] == ["Subtitulado · MP4Upload", "Subtitulado · Mega"])
+got, real_dl = [], w.download_via
+w.download_via, w.eps, w.i = got.append, [w.cur], 0
+w.pick_quality(2)
+check("la reserva elegida es la correcta", got == [("Mega", "SUB", "https://mega.nz/file/a#b")])
+w.download_via = real_dl
+w.dlq, w.dl_busy, w.failed, w.run = [], False, [], lambda *a, **k: None
+w.next_dl, real_next = lambda: None, w.next_dl
+w.enqueue(dict(page))
+check("sin elegir motor no se repite la descarga", w.dlq == [])
+w.enqueue({**page, "key": page["html"], "engine": "Subtitulado · Mega"})
+check("eligiendo motor sí", len(w.dlq) == 1 and "key" not in w.dlq[0])
+w.next_dl = real_next
+used = []
+real = S._fallback, S.need_ffprobe, S.prepare
+S._fallback = lambda st, ep, *a: used.append(ep["via"][0]) or str(mine)
+S.need_ffprobe = lambda: None
+S.save(w.st, {**page, "engine": "Subtitulado · Mega"})
+check("descarga con el motor elegido", used == ["Mega"])
+def boom_prepare(*a):
+    raise ValueError("caído")
+S.prepare = boom_prepare
+try:
+    S.save(w.st, {**page, "engine": "Subtitulado · MP4Upload"})
+    fell = True
+except ValueError:
+    fell = False
+check("si falla el motor elegido no cambia a otro", not fell and used == ["Mega"])
+S._fallback, S.need_ffprobe, S.prepare = real
+again = {**page, "engine": "Subtitulado · Mega"}
+w.dlq, w.failed, offered = [], [again], []
+part, meta = S.part_files(lib.dest(again))
+part.write_bytes(b"1")
+real_exec, A.QMessageBox.exec = A.QMessageBox.exec, lambda box: offered.append(box.text())
+w.offer_pending()
+A.QMessageBox.exec = real_exec
+check("una redescarga a medias se ofrece al volver", len(offered) == 1)
+w.drop_pending(list(w.failed))
+check("borrarla no toca el archivo bueno", not part.exists() and mine.exists())
+new_file = mine.with_name(mine.stem + "-2.mp4")
+new_file.write_bytes(b"n")
+w.next_dl, real_next = lambda: None, w.next_dl
+w.dl_done(again, (str(new_file), lib.sha256(new_file)))
+w.next_dl = real_next
+check("al terminar, el nuevo sustituye al anterior", lib.get(page)["path"] == str(new_file) and not mine.exists())
+lib.forget(lib.key(page))
+new_file.unlink()
 
 assert not failed, failed
 print("OK")
