@@ -69,7 +69,7 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 - Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `+`/`-` velocidad, `F` pantalla completa, `V` minireproductor, `Ctrl+L` buscador. En pantalla completa y en el minireproductor, al pasar el ratón sale el botón «Vista normal».
 - Un episodio descargado suena desde tu PC, pero en «Calidad» siguen los demás reproductores. Al descargar puedes elegir el «Motor de descarga»; si ya lo tenías, se sustituye cuando el nuevo termina.
 - **Minireproductor** (`V` o su botón): solo el vídeo, sin bordes y siempre encima. Arrástralo para moverlo y tira de los bordes para cambiar el tamaño; clic = pausa; doble clic o `Esc` para volver.
-- **Tema Luca** (Ajustes → Color): tonos hielo con Ayaka de fondo y, al abrir la app, un pantallazo azul de broma, tres fogonazos del gato con su *vine boom* y el gato riéndose (un clic lo corta).
-- **Tema Cris** (Ajustes → Color): rosa Barbie con su logo, corazones y destellos; al cerrar Ajustes después de *Aplicar* suena un *ah hell nah*, y al abrir la app un colega saluda, ofrece la mano y la choca (un clic lo corta).
+- **Tema Luca** (Ajustes → Color): tonos hielo con Ayaka de fondo.
+- **Tema Cris** (Ajustes → Color): rosa Barbie con su logo, corazones y destellos; al cerrar Ajustes después de *Aplicar* suena un *ah hell nah*.
 - **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, «Voces más claras».
 - Se recuerdan el tamaño de la ventana, el volumen y la última opción idioma · servidor elegida (se aplica a los siguientes episodios si la tienen).
