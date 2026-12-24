@@ -51,6 +51,7 @@ class Snow(QWidget):
         super().__init__(parent)
         self.active = active  # función: ¿toca nevar ahora?
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput)  # con VLC es una ventana nativa de Windows, que ignora el atributo anterior
         self.setStyleSheet("background:transparent")
         self.pix = [flake(k[0], k[3]) for k in self.KINDS]
         self.flakes, self.ground, self.time, self.storm = [], [], 0, 0  # storm: segundos de ventisca que quedan

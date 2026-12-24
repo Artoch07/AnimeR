@@ -734,6 +734,7 @@ with mock.patch.object(snow, "season", lambda: True):
     w.stage.setCurrentWidget(w.home)
     w.apply_settings({"snow": True})
     check("nieva en la portada", w.snow.isVisibleTo(w.stage) and w.snow.timer.isActive() and w.snow.size() == w.stage.size())
+    check("la nieve deja pasar clics y rueda también como ventana nativa", bool(w.snow.windowFlags() & Qt.WindowType.WindowTransparentForInput))
     for _ in range(3000):
         w.snow.fall()
     check("la nieve cuaja sin pasarse", 0 < max(w.snow.ground) <= w.snow.TOP)
