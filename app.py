@@ -1,6 +1,7 @@
 """AnimeR, reproductor nativo Zero-Web: PyQt6 + python-vlc. Ejecutar: python app.py"""
 import colorsys
 import html
+import json
 import os
 import sys
 import re
@@ -21,6 +22,7 @@ import bookmarks as bm
 import config
 from icons import icon as ico
 import library as lib
+import snow
 import sources as S
 import update
 from proxy import FilterProxy, MediaGateway
@@ -52,6 +54,8 @@ class SettingsDialog(QDialog):
         self.allow = QPlainTextEdit("\n".join(st["allowlist"]))
         self.eph = QCheckBox("Modo efímero: borrar historial y descargas al cerrar")
         self.eph.setChecked(st["ephemeral"])
+        self.snow = QCheckBox("Nieve navideña (del 1 de diciembre al 15 de enero)")
+        self.snow.setChecked(st["snow"])
         self.upd = QCheckBox("Buscar actualizaciones al arrancar")
         self.upd.setChecked(st["check_updates"])
         self.auto = QCheckBox("Reproducción automática del siguiente episodio")
@@ -90,6 +94,7 @@ class SettingsDialog(QDialog):
         self.color.addItems(list(COLORS))
         self.color.setCurrentText(st["color"])
         f.addRow("Color", self.color)
+        f.addRow(self.snow)
         self.voices = QCheckBox("Voces más claras (menos graves)")
         self.voices.setChecked(st["clear_voices"])
         f.addRow(self.voices)
@@ -137,7 +142,7 @@ class SettingsDialog(QDialog):
         self.apply_btn = bb.button(QDialogButtonBox.StandardButton.Ok)
         self.saved = self.result_settings()
         for sig in (self.color.currentTextChanged, self.proxy.textChanged, self.allow.textChanged, self.ahead.valueChanged, self.cap.valueChanged, self.fcap.valueChanged, self.voices.toggled,
-                    *(c.toggled for c in (self.auto, self.upd, self.eph, self.dl, self.delep, self.delse))):
+                    *(c.toggled for c in (self.snow, self.auto, self.upd, self.eph, self.dl, self.delep, self.delse))):
             sig.connect(self.sync_apply)
         self.sync_apply()
         self.fit()
@@ -188,7 +193,7 @@ class SettingsDialog(QDialog):
         self.sync_apply()
 
     def result_settings(self):
-        return {"color": self.color.currentText(), "proxy": self.proxy.text().strip(), "allowlist": self.doms(),
+        return {"color": self.color.currentText(), "snow": self.snow.isChecked(), "proxy": self.proxy.text().strip(), "allowlist": self.doms(),
                 "ephemeral": self.eph.isChecked(), "autoplay": self.auto.isChecked(), "check_updates": self.upd.isChecked(), "dl_enabled": self.dl.isChecked(),
                 "dl_ahead": self.ahead.value(), "del_episode": self.delep.isChecked(), "del_series": self.delse.isChecked(),
                 "max_total_gb": self.cap.value(), "max_file_gb": self.fcap.value(),
@@ -208,6 +213,35 @@ COLORS = {
 }
 COLOR = COLORS["Rojo"]
 THEMES = {"Luca": (.6, 1, .5), "Cris": (.91, 1.5, .65)}  # tono, luz y saturación de los fondos; sus imágenes, en assets/<nombre>
+MINE = {}  # tema personal: {nombre: carpeta}
+
+
+def load_mine(folder):
+    """Tema personal, fuera de la app: carpeta con face.png, fondo.png, panel.png y tema.json {name, colors, tone}
+    (como una entrada de COLORS y otra de THEMES). Si falta algo o está mal, se ignora."""
+    try:
+        t = json.loads((folder / "tema.json").read_text(encoding="utf-8"))
+        name, colors, tone = t["name"], tuple(t["colors"]), tuple(float(n) for n in t["tone"])
+        ok = (isinstance(name, str) and name and name not in COLORS and len(colors) == 7 and all(re.fullmatch("[0-9a-f]{6}", c) for c in colors)
+              and len(tone) == 3 and all(0 <= n <= 3 for n in tone) and all((folder / f"{n}.png").is_file() for n in ("face", "fondo", "panel")))
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if ok:
+        COLORS[name], THEMES[name], MINE[name] = colors, tone, folder
+
+
+load_mine(config.DIR / "tema")
+
+
+def run_mine(w):
+    """Extras del tema personal: su tema.py (código del propio usuario, en su PC) recibe la ventana y este módulo."""
+    for folder in MINE.values():
+        f = folder / "tema.py"
+        try:
+            if f.is_file():
+                exec(compile(f.read_text(encoding="utf-8"), str(f), "exec"), {"w": w, "app": sys.modules[__name__], "folder": folder})
+        except Exception as e:  # un tema roto no impide usar la app
+            w.status.showMessage(f"El tema personal ha fallado: {type(e).__name__}: {e}", 15000)
 
 
 STYLE = """
@@ -314,12 +348,16 @@ def style(color="Rojo"):
         css = re.sub("#([0-9a-f]{6})", tint, css)
         css += "\nQWidget#empty{background:transparent}"
         for sel, img in (("QListWidget,QTreeWidget", "panel"), ("QListWidget#home", "fondo")):
-            css += f"\n{sel}{{background-image:url({assets}/{color.lower()}/{img}.png);background-repeat:no-repeat;background-position:bottom right;background-attachment:fixed}}"
+            css += f"\n{sel}{{background-image:url({theme_img(color, img)});background-repeat:no-repeat;background-position:bottom right;background-attachment:fixed}}"
     return css.replace("@UP@", assets + "/arrow_up.png").replace("@DOWN@", assets + "/arrow_down.png").replace("@RIGHT@", assets + "/arrow_right.png").replace("@CHECK@", assets + "/check.png")
 
 
 def asset(*name):
     return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets", *name)
+
+
+def theme_img(theme, img):
+    return (str(MINE[theme] / f"{img}.png") if theme in MINE else asset(theme.lower(), f"{img}.png")).replace("\\", "/")
 
 
 class VideoFrame(QFrame):
@@ -562,7 +600,7 @@ class Player(QMainWindow):
         self.hist, self.search, self.want, self.cur_seen = config.load_history(), None, None, True
         self.cur, self.dlq, self.dl_busy, self.dl_stop, self.dl_info, self.trash = None, [], False, False, None, set()
         self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
-        self.qbase, self.alts, self.play_when_ready = [], [], None
+        self.qbase, self.alts, self.play_when_ready, self.jumped = [], [], None, None
         self.err_url = ""
         self.installing = False
         self.img_queue, self.img_active = [], 0
@@ -801,6 +839,8 @@ class Player(QMainWindow):
         self.stage.addWidget(self.video)
         self.stage.addWidget(self.build_catalog())
         self.stage.currentChanged.connect(self.sync_stage)
+        self.snow = snow.Snow(self.stage, lambda: self.st["snow"] and snow.season() and self.stage.currentWidget() is not self.video)
+        self.stage.currentChanged.connect(self.snow.sync)
         ll.addWidget(self.stage, 1)
         ll.insertWidget(0, self.now)
         self.sections = QWidget()  # «Seguir viendo» / «Catálogo»
@@ -942,7 +982,7 @@ class Player(QMainWindow):
 
     @staticmethod
     def avatar(color=""):
-        src = QPixmap(asset(color.lower(), "face.png") if color in THEMES else asset("icon.png"))
+        src = QPixmap(theme_img(color, "face") if color in THEMES else asset("icon.png"))
         out = QPixmap(96, 96)
         out.fill(Qt.GlobalColor.transparent)
         p = QPainter(out)
@@ -1373,7 +1413,7 @@ class Player(QMainWindow):
         if not (show or nxt):
             return self.skip.hide()
         recap = op is not None and op == (self.cur or {}).get("recap")
-        self.skip.setText("Siguiente episodio  »" if nxt else "Saltar resumen  »" if recap else "Saltar intro  »")
+        self.skip.setText(("Siguiente temporada  »" if self.i + 1 >= len(self.eps) else "Siguiente episodio  »") if nxt else "Saltar resumen  »" if recap else "Saltar intro  »")
         self.skip.setAccessibleName(self.skip.text().rstrip(" »"))
         sz = self.skip.sizeHint()
         bottom = 90 if self.fs else 24  # en pantalla completa, por encima de la barra de tiempo
@@ -1392,12 +1432,33 @@ class Player(QMainWindow):
     def near_end(self):
         """Créditos finales (o los últimos 75 s si no se sabe dónde empiezan) de un episodio que tiene siguiente."""
         if (self.loading or not self.isActiveWindow() or self.isMinimized() or self.stage.currentWidget() is not self.video
-                or not self.on_list() or self.i + 1 >= len(self.eps) or self.player.get_state() not in (vlc.State.Playing, vlc.State.Paused)):
+                or not self.on_list()):
+            return False
+        sequel = (self.cur or {}).get("sequel")
+        if self.i + 1 >= len(self.eps) and not sequel:
+            return False
+        state = self.player.get_state()
+        if sequel and state == vlc.State.Ended:  # sin reproducción automática el botón se queda al acabar
+            return True
+        if state not in (vlc.State.Playing, vlc.State.Paused):
             return False
         n = self.player.get_length()
         ed = (self.cur or {}).get("ed")
         start = ed[0] * 1000 if ed and ed[0] * 1000 > n / 2 else n - 75_000
         return n > 300_000 and start <= self.player.get_time() < n
+
+    def find_sequel(self):
+        """En el último episodio de la lista, mira una vez si hay siguiente temporada."""
+        ep = self.cur
+        if ep is None or "sequel" in ep or self.loading or not ep.get("series_url") or not self.on_list() or self.i + 1 != len(self.eps):
+            return
+        ep["sequel"] = None
+
+        def found(res, ep=ep):
+            ep["sequel"] = res
+            if res and ep is self.cur:
+                self.status.showMessage(f"Hay continuación: {res[0]}", 10000)
+        self.run(S.next_season, found, self.st, ep.get("show") or "", ep["series_url"], bad=lambda m: None)
 
     def skip_click(self):
         if self.near_end():
@@ -2497,6 +2558,10 @@ class Player(QMainWindow):
     def step(self, d):
         if self.cur is not None and not self.on_list():
             return self.status.showMessage("Abre de nuevo la serie para cambiar de episodio", 4000)
+        if self.cur is not None and self.i + d == len(self.eps) and (sequel := self.cur.get("sequel")):
+            self.jumped, self.go = self.cur, True  # jumped: el final del vídeo se sigue viendo mientras carga
+            self.url.setText(sequel[1])
+            return self.load()
         self.play(self.i + d)
 
     def toggle(self):
@@ -2647,6 +2712,7 @@ class Player(QMainWindow):
             self.play_btn.setIcon(ico("pause" if self.playing else "play"))
         if state in (vlc.State.Playing, vlc.State.Paused):
             self.find_op()
+            self.find_sequel()
         if state == vlc.State.Playing:
             if self.pending_seek:
                 self.player.set_time(self.pending_seek)
@@ -2661,7 +2727,8 @@ class Player(QMainWindow):
                 # viendo desde el PC la lista es solo lo descargado: ahí no se borra nada que no hayas visto
                 if self.st["del_series"] and self.on_list() and self.cur is self.eps[-1] and (not self.cur.get("key") or all((self._entry(e) or {}).get("seen") for e in self.eps)):  # último episodio terminado: la serie entera
                     self.drop_show(self.cur.get("show"))
-        elif state == vlc.State.Ended and self.st["autoplay"] and not self.loading and self.on_list() and self.i + 1 < len(self.eps):
+        elif state == vlc.State.Ended and self.st["autoplay"] and not self.loading and self.on_list() \
+                and (self.i + 1 < len(self.eps) or self.cur.get("sequel") and self.jumped is not self.cur):
             self.go = True
             self.step(1)
             return
@@ -2742,6 +2809,7 @@ class Player(QMainWindow):
         self.st = {**self.st, **new}
         config.save_settings(self.st)
         self.apply_voices()
+        self.snow.sync()
         QApplication.instance().setStyleSheet(style(self.st["color"]))
         self.brand.setIcon(QIcon(self.avatar(self.st["color"])))
         self.fill_home()
@@ -2830,5 +2898,6 @@ if __name__ == "__main__":
         sys.exit(self_check())
     w = Player()
     w.show()
+    run_mine(w)
     # la animación de arranque de Luca y Cris (w.intro) está desactivada a petición: se conserva el código
     sys.exit(app.exec())

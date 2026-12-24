@@ -726,6 +726,49 @@ w.showNormal()
 qt.processEvents()
 check("salir con el botón del sistema devuelve la interfaz", w.ctrl.isVisibleTo(w) and w.bar.isVisibleTo(w))
 
+# nieve navideña
+from datetime import date
+import snow
+check("solo nieva del 1 de diciembre al 15 de enero", [snow.season(date(2026, *d)) for d in ((11, 30), (12, 1), (12, 31), (1, 1), (1, 15), (1, 16), (7, 1))] == [False, True, True, True, True, False, False])
+with mock.patch.object(snow, "season", lambda: True):
+    w.stage.setCurrentWidget(w.home)
+    w.apply_settings({"snow": True})
+    check("nieva en la portada", w.snow.isVisibleTo(w.stage) and w.snow.timer.isActive() and w.snow.size() == w.stage.size())
+    for _ in range(3000):
+        w.snow.fall()
+    check("la nieve cuaja sin pasarse", 0 < max(w.snow.ground) <= w.snow.TOP)
+    w.snow.grab()
+    w.stage.setCurrentWidget(w.video)
+    check("no nieva sobre el vídeo", not w.snow.isVisibleTo(w.stage) and not w.snow.timer.isActive())
+    w.stage.setCurrentWidget(w.home)
+    w.apply_settings({"snow": False})
+    check("se quita en Ajustes", not w.snow.isVisibleTo(w.stage) and not w.snow.timer.isActive())
+    w.apply_settings({"snow": True})
+with mock.patch.object(snow, "season", lambda: False):
+    w.snow.sync()
+    check("fuera de Navidad no nieva", not w.snow.isVisibleTo(w.stage))
+
+# tema personal: se lee de una carpeta del usuario
+mine = Path(home) / "tema"
+mine.mkdir()
+for n in ("face", "fondo", "panel"):
+    (mine / f"{n}.png").write_bytes(Path(A.asset("icon.png")).read_bytes())
+for bad in ("{roto", "[]", '{"name": "Prueba", "colors": ["zz"], "tone": [0, 1, 1]}'):
+    (mine / "tema.json").write_text(bad, encoding="utf-8")
+    A.load_mine(mine)
+check("un tema personal roto se ignora", not A.MINE)
+(mine / "tema.json").write_text('{"name": "Prueba", "colors": ["111111", "222222", "333333", "444444", "555555", "666666", "777777"], "tone": [0.5, 1, 0.3]}', encoding="utf-8")
+A.load_mine(mine)
+check("el tema personal usa su carpeta", mine.as_posix() + "/fondo.png" in A.style("Prueba") and not A.Player.avatar("Prueba").isNull())
+(mine / "tema.py").write_text("w.marca = app.__name__, folder.name", encoding="utf-8")
+A.run_mine(w)
+check("el código del tema recibe ventana, módulo y carpeta", w.marca == ("app", "tema"))
+(mine / "tema.py").write_text("1/0", encoding="utf-8")
+A.run_mine(w)
+check("un tema.py roto solo avisa", "ZeroDivisionError" in w.status.currentMessage())
+for d in (A.COLORS, A.THEMES, A.MINE):
+    d.pop("Prueba", None)
+
 css = A.style("Cris")
 check("Cris pone lo de Barbie de fondo", "cris/fondo.png" in css and "luca" not in css and "#110d0f" not in css)
 check("están las imágenes y el audio de Cris", all(os.path.exists(A.asset("cris", n)) for n in ("face.png", "fondo.png", "panel.png", "nah.mp3", "mano.png", "hola.mp3", "clap.mp3", "choque.png")))
@@ -832,6 +875,33 @@ w.next_dl = real_next
 check("al terminar, el nuevo sustituye al anterior", lib.get(page)["path"] == str(new_file) and not mine.exists())
 lib.forget(lib.key(page))
 new_file.unlink()
+
+# fin de temporada: se ofrece la continuación y se pasa a ella
+ep = {"title": "Episodio 12", "show": "S", "series_url": "https://animeav1.com/media/s", "html": "https://animeav1.com/media/s/12", "qualities": None, "subs": []}
+w.eps, w.i, w.cur, w.loading, asked, loads = [ep], 0, ep, False, [], []
+w.run = lambda fn, ok, *a, bad=None: asked.append((fn, ok))
+w.find_sequel()
+w.find_sequel()
+check("en el último episodio busca la continuación una sola vez", [f for f, _ in asked] == [S.next_season])
+asked[0][1](("S 2", "https://animeav1.com/media/s-2"))
+real_load, w.load = w.load, lambda: loads.append(w.url.text())
+w.step(1)
+check("siguiente al final carga la temporada nueva", loads == ["https://animeav1.com/media/s-2"] and w.go and w.jumped is ep)
+w.load, w.go = real_load, False
+
+def fake(st, url, **kw):
+    node = lambda f, s, t: {"relationType": "SEQUEL", "node": {"format": f, "status": s, "title": {"romaji": t, "english": None}}}
+    m = {"synonyms": [], "title": {"romaji": "S", "english": None},
+         "relations": {"edges": [node("MOVIE", "FINISHED", "S Movie"), node("TV", "FINISHED", "S 2nd Season")]}}
+    r = MagicMock()
+    r.json.return_value = {"data": {"Page": {"media": [m]}}}
+    return r
+real = S.fetch, S.site_search
+S.fetch = fake
+S.site_search = lambda st, site, q: [{"title": "S Specials", "open": "x"}, {"title": "S 2nd Season", "open": "https://animeav1.com/media/s-2"}]
+check("elige la serie que continúa, por nombre exacto", S.next_season(w.st, "S", ep["series_url"]) == ("S 2nd Season", "https://animeav1.com/media/s-2"))
+check("otra serie no vale", S.next_season(w.st, "Otra", ep["series_url"]) is None)
+S.fetch, S.site_search = real
 
 assert not failed, failed
 print("OK")

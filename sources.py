@@ -330,6 +330,26 @@ def anilist_id(st, name):
     return next((m["id"] for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])])), 0)
 
 
+def next_season(st, name, series_url):
+    """(título, ficha) de la continuación de la serie en la misma web, según las relaciones de AniList; None si no hay o no está."""
+    gql = ("query($s:String){Page(perPage:5){media(search:$s,type:ANIME,sort:SEARCH_MATCH){synonyms title{romaji english}"
+           "relations{edges{relationType node{format status title{romaji english}}}}}}}")
+    norm = lambda t: re.sub(r"[\W_]+", "", (t or "").casefold().replace("×", "x").replace("(tv)", ""))  # así lo escriben las webs
+    found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"s": name}}).json()["data"]["Page"]["media"]
+    this = next((m for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])])), None)
+    after = [e["node"] for e in this["relations"]["edges"] if e["relationType"] == "SEQUEL" and e["node"]["status"] != "NOT_YET_RELEASED"] if this else []
+    u = urlparse(series_url)
+    for node in sorted(after, key=lambda n: n["format"] not in ("TV", "TV_SHORT", "ONA")):  # antes la serie que la película
+        titles = [t for t in node["title"].values() if t]
+        for title in titles:
+            try:
+                results = site_search(st, f"{u.scheme}://{u.netloc}/", title)
+            except ValueError:
+                continue
+            if hit := next((r for r in results if norm(r["title"]) in map(norm, titles)), None):  # solo nombre exacto: mejor nada que otra serie
+                return hit["title"], hit["open"]
+
+
 def aired(st, ids):
     """{id de AniList: episodios ya emitidos} de las series que siguen en emisión (una sola petición)."""
     gql = "query($i:[Int]){Page(perPage:50){media(id_in:$i,type:ANIME,status:RELEASING){id nextAiringEpisode{episode}}}}"

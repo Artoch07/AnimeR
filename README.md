@@ -67,8 +67,10 @@ Pestaña **Marcadores**: carpetas y subcarpetas (por defecto *Guardados* y *Vist
 - La barra de controles se reorganiza al cambiar el tamaño de la ventana (nada desaparece); el panel lateral se oculta con el botón ◧.
 - Barra de tiempo ancha con tiempo al pasar el ratón, ±10 s, velocidad 0.75×–2×, resolución real en el selector de calidad.
 - Clic en el vídeo = pausa, doble clic = pantalla completa. Atajos (`F1` los muestra): `Espacio`, `←/→` ±10 s, `I` salta la intro, `↑/↓` volumen, `M` silencio, `N`/`P` episodio, `G` ir a un episodio, `+`/`-` velocidad, `F` pantalla completa, `V` minireproductor, `Ctrl+L` buscador. En pantalla completa y en el minireproductor, al pasar el ratón sale el botón «Vista normal».
+- Al acabar el último episodio, si hay continuación (según AniList) en la misma web, sale «Siguiente temporada»; con la reproducción automática pasa sola.
 - Un episodio descargado suena desde tu PC, pero en «Calidad» siguen los demás reproductores. Al descargar puedes elegir el «Motor de descarga»; si ya lo tenías, se sustituye cuando el nuevo termina.
 - **Minireproductor** (`V` o su botón): solo el vídeo, sin bordes y siempre encima. Arrástralo para moverlo y tira de los bordes para cambiar el tamaño; clic = pausa; doble clic o `Esc` para volver.
+- **Nieve navideña**: del 1 de diciembre al 15 de enero nieva sobre la portada y el catálogo, con cualquier color. Se quita en Ajustes.
 - **Tema Luca** (Ajustes → Color): tonos hielo con Ayaka de fondo.
 - **Tema Cris** (Ajustes → Color): rosa Barbie con su logo, corazones y destellos; al cerrar Ajustes después de *Aplicar* suena un *ah hell nah*.
 - **Accesibilidad**: los controles tienen nombre para lectores de pantalla; en Ajustes, «Voces más claras».

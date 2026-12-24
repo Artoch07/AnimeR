@@ -49,6 +49,7 @@ DEFAULTS = {
     "volume": 80,
     "sched_ts": 0.0,       # hora de subida del episodio más reciente ya mirado (no repetir avisos)
     "clear_voices": False, # realza las voces y recoge los graves
+    "snow": True,          # nieve en la portada y el catálogo, solo en Navidad (ver snow.py)
     "color": "Rojo",       # color de la app (ver COLORS en app.py)
     "pref_q": "",          # última opción idioma · servidor elegida (se prefiere en los siguientes episodios)
 }
