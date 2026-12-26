@@ -30,7 +30,7 @@ def web(pages):
 
 
 good, tmp, real = b"MZ nuevo", Path(tempfile.mkdtemp()), (__import__("sys").executable, U.FROZEN)
-__import__("sys").executable, U.FROZEN = str(tmp / "AnimeR.exe"), True
+__import__("sys").executable, U.FROZEN, __import__("sys").platform = str(tmp / "AnimeR.exe"), True, "win32"  # también en el Mac de GitHub
 (tmp / "AnimeR.exe").write_bytes(b"MZ actual")
 info = {"url": U.PREFIX + "v9/" + U.ASSET, "sha": U.PREFIX + "v9/" + U.ASSET + ".sha256"}
 store, digest = "https://objects.githubusercontent.com/a", (hashlib.sha256(good).hexdigest() + " *x").encode()
