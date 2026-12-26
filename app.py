@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -20,6 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
 
 import bookmarks as bm
 import config
+import descargas_yt
 from icons import icon as ico
 import library as lib
 import snow
@@ -115,6 +117,11 @@ class SettingsDialog(QDialog):
         self.lbl_cap, self.lbl_fcap = QLabel("Límite total de descargas"), QLabel("Límite por archivo")
         f.addRow(self.lbl_cap, self.cap)
         f.addRow(self.lbl_fcap, self.fcap)
+        if hasattr(parent, "ytdl") and descargas_yt.engine().is_file():
+            self.engine_btn = QPushButton("Quitar yt-dlp (el programa de «Descargar vídeos»)")
+            self.engine_btn.setAutoDefault(False)
+            self.engine_btn.clicked.connect(self.remove_engine)
+            f.addRow(self.engine_btn)
         self.dl.toggled.connect(self.sync_dl)
         self.sync_dl()
         self.adv_btn = QPushButton("Avanzado  ▸")
@@ -178,6 +185,17 @@ class SettingsDialog(QDialog):
         for w in (self.ahead, self.cap, self.fcap, self.lbl_ahead, self.lbl_cap, self.lbl_fcap):
             w.setEnabled(on)
 
+    def remove_engine(self):
+        ytdl = self.parent().ytdl
+        if ytdl.busy():
+            return QMessageBox.information(self, "Ajustes", "Hay una descarga en curso. Espera a que termine o cancélala.")
+        try:
+            ytdl.remove_engine()
+        except OSError as e:
+            return QMessageBox.warning(self, "Ajustes", f"No se pudo quitar yt-dlp: {e}")
+        self.engine_btn.setEnabled(False)
+        self.engine_btn.setText("yt-dlp quitado. Tus vídeos siguen en su carpeta")
+
     def doms(self):
         return [d.strip().lower() for d in self.allow.toPlainText().splitlines() if d.strip()]
 
@@ -186,7 +204,7 @@ class SettingsDialog(QDialog):
         if bad:
             self.adv_btn.setChecked(True)  # que se vea el campo del que habla el aviso
             # un sufijo como "com" o "ba" permitiría medio internet
-            QMessageBox.warning(self, "Dominio no válido", "Usa dominios completos (ej. archive.org), no sufijos públicos:\n" + "\n".join(bad))
+            QMessageBox.warning(self, "Dominio no válido", "Usa dominios completos (ej. youtube.com), no sufijos públicos:\n" + "\n".join(bad))
             return
         self.saved = self.result_settings()  # aplicar no cierra la ventana
         self.on_apply(self.saved)
@@ -258,7 +276,7 @@ QCheckBox::indicator,QTreeView::indicator,QListView::indicator{width:18px;height
 QCheckBox::indicator:hover,QTreeView::indicator:hover,QListView::indicator:hover{border-color:#ff3b4e}
 QCheckBox::indicator:checked,QTreeView::indicator:checked,QListView::indicator:checked{background:#d7263d;border-color:#d7263d;image:url(@CHECK@)}
 QCheckBox{spacing:8px}
-QCheckBox:disabled,QSpinBox:disabled,QLabel:disabled{color:#5b6070}
+QCheckBox:disabled,QSpinBox:disabled,QLabel:disabled,QComboBox:disabled,QLineEdit:disabled{color:#5b6070}
 QSpinBox:disabled{background:#161113}
 QSpinBox::up-button{subcontrol-origin:border;subcontrol-position:top right;width:24px;border-left:1px solid #33272c;border-top-right-radius:9px;background:#221b1e}
 QSpinBox::down-button{subcontrol-origin:border;subcontrol-position:bottom right;width:24px;border-left:1px solid #33272c;border-bottom-right-radius:9px;background:#221b1e}
@@ -268,6 +286,7 @@ QPushButton#section{background:transparent;border:0;border-radius:9px;padding:6p
 QPushButton#section:hover{background:#241c1f;color:#e8e8ec}
 QPushButton#section:checked{background:#d7263d;color:white}
 QPushButton#error{background:#3a1a1f;border:1px solid #d7263d;border-radius:8px;padding:2px 10px;color:#ffd7dc}
+QLabel#notice{background:#3a1a1f;border:1px solid #d7263d;border-radius:8px;padding:8px 12px;color:#ffd7dc}
 QPushButton#error:hover{background:#d7263d;color:white}
 QFrame#dlcard{background:#181315;border:1px solid #2b2125;border-radius:12px}
 QFrame#dlcard QLabel{background:transparent}
@@ -282,6 +301,7 @@ QPushButton:pressed{background:#43292f}
 QPushButton:disabled{background:#161113;border-color:#221b1e;color:#5b6070}
 QPushButton#primary{background:#d7263d;border-color:#d7263d;color:white;font-weight:600}
 QPushButton#primary:hover{background:#ee3a50}
+QPushButton#primary:disabled{background:#161113;border-color:#221b1e;color:#5b6070}
 QPushButton#play{background:#d7263d;border-color:#d7263d;color:white;border-radius:18px}
 QPushButton#play:hover{background:#ee3a50}
 QWidget#ctrl QPushButton{font-size:15px;padding:0}
@@ -595,13 +615,13 @@ class Player(QMainWindow):
         self.airing_asked = set()
         self.sched = {}         # slug de AnimeAV1 -> último episodio subido (página /horario)
         self.tray = None
-        self.pending_seek = 0   # ms a saltar cuando el vídeo arranque
+        self.pending_seek = 0   # minuto (ms) en el que arrancará el vídeo, hasta que arranca
         self.jobs = set()
         self.hist, self.search, self.want, self.cur_seen = config.load_history(), None, None, True
         self.cur, self.dlq, self.dl_busy, self.dl_stop, self.dl_info, self.trash = None, [], False, False, None, set()
         self.warned, self.bm, self.covers, self.hold = False, bm.load(), {}, False
         self.qbase, self.alts, self.play_when_ready, self.jumped = [], [], None, None
-        self.err_url = ""
+        self.err_url, self.err_playing = "", False
         self.installing = False
         self.img_queue, self.img_active = [], 0
         self.failed, self.closing = lib.load_pending(), False  # descargas sin terminar
@@ -620,7 +640,7 @@ class Player(QMainWindow):
         # --- UI ---
         self.url = QLineEdit()
         self.url.setPlaceholderText("¿Qué vemos hoy?  Escribe un anime o pega una dirección")
-        self.url.setToolTip("Un nombre busca en tu última web · ia:nombre busca en Archive.org")
+        self.url.setToolTip("Un nombre busca en tu última web · yt:nombre busca en los canales oficiales de YouTube")
         self.url.returnPressed.connect(self.load)
         self.bar = QWidget()
         bl = QHBoxLayout(self.bar)
@@ -639,6 +659,12 @@ class Player(QMainWindow):
         self.side_on = True
         bl.addWidget(self.side_btn)
 
+        self.notice = QLabel()  # la última carga o búsqueda falló: se queda a la vista hasta la siguiente
+        self.notice.setObjectName("notice")
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setWordWrap(True)
+        self.notice.hide()
+
         self.video = VideoFrame()
         self.vclick = QTimer(self, singleShot=True, interval=220, timeout=lambda: self.toggle())
         self.video.clicked.connect(self.vclick.start)
@@ -649,8 +675,11 @@ class Player(QMainWindow):
         self.now = QLabel("Pega una dirección arriba para empezar")
         self.now.setObjectName("now")
         self.now.setTextFormat(Qt.TextFormat.PlainText)  # lleva títulos que vienen de la web: nunca como HTML
+        self.now.setWordWrap(True)
         self.now.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.list = QListWidget()
+        self.list.setWordWrap(True)  # un título largo sigue en otra línea; sin barra horizontal
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.itemClicked.connect(lambda it: self.list_click(self.list.row(it)))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -838,21 +867,27 @@ class Player(QMainWindow):
         self.stage.addWidget(self.home)
         self.stage.addWidget(self.video)
         self.stage.addWidget(self.build_catalog())
+        self.ytdl = descargas_yt.Panel(self)
+        self.stage.addWidget(self.ytdl)
         self.stage.currentChanged.connect(self.sync_stage)
         self.snow = snow.Snow(self.stage, lambda: self.st["snow"] and snow.season() and self.stage.currentWidget() is not self.video)
         self.stage.currentChanged.connect(self.snow.sync)
         ll.addWidget(self.stage, 1)
         ll.insertWidget(0, self.now)
-        self.sections = QWidget()  # «Seguir viendo» / «Catálogo»
-        sec = QHBoxLayout(self.sections)
+        self.sections = QWidget()  # «Seguir viendo» / «Catálogo» / …; en una ventana estrecha pasan a otra línea
+        sec = FlowLayout()
+        self.sections.setLayout(sec)
         sec.setContentsMargins(0, 0, 0, 0)
         self.sec_home = self._btn("Seguir viendo", lambda: self.stage.setCurrentWidget(self.home))
         self.sec_cat = self._btn("Catálogo", self.show_catalog, "Explorar todos los animes")
-        for b in (self.sec_home, self.sec_cat):
+        self.sec_dl = self._btn("Descargar vídeos", self.show_ytdl, "Bajar vídeos o MP3 de YouTube y otras webs pegando su enlace")
+        for b in (self.sec_home, self.sec_cat, self.sec_dl):
             b.setCheckable(True)
             b.setObjectName("section")
+        self.sec_yt = self._btn("YouTube oficial", self.show_yt, "Anime publicado por sus canales oficiales: elige una serie en la lista de la derecha")
+        self.sec_yt.setObjectName("section")
+        for b in (self.sec_home, self.sec_cat, self.sec_yt, self.sec_dl):
             sec.addWidget(b)
-        sec.addStretch(1)
         ll.insertWidget(1, self.sections)
         ll.addWidget(self.ctrl)
         self.sync_stage()
@@ -873,6 +908,7 @@ class Player(QMainWindow):
         rl.setContentsMargins(14, 12, 14, 6)
         rl.setSpacing(10)
         rl.addWidget(self.bar)
+        rl.addWidget(self.notice)
         rl.addWidget(split, 1)
         self.setCentralWidget(root)
         for w_ in (self.list, self.tree, self.bmtree, self.dltree, self.schedtree):
@@ -975,6 +1011,8 @@ class Player(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(self.st["geometry"].encode()))
         self.url.setText(config.load_resume().get("source", ""))  # lo último que viste, listo para Cargar
         self.timer.start()
+        if config.damaged:
+            self.report("Había datos guardados dañados", "AnimeR ha seguido sin ellos. Se conservan aparte:\n" + "\n".join(map(str, config.damaged)))
         self.new = None  # info de la actualización detectada
         update.cleanup()
         if self.st["check_updates"]:
@@ -1085,8 +1123,9 @@ class Player(QMainWindow):
             self.sections.setVisible(browsing)
             self.sec_home.setChecked(page is self.home)
             self.sec_cat.setChecked(page is self.catpage)
+            self.sec_dl.setChecked(page is self.ytdl)
         if browsing:
-            self.now.setText("Seguimos donde lo dejaste" if page is self.home else "Catálogo de anime")
+            self.now.setText("Seguimos donde lo dejaste" if page is self.home else "Descargar vídeos" if page is self.ytdl else "Catálogo de anime")
         else:
             self.update_now()
 
@@ -1168,8 +1207,9 @@ class Player(QMainWindow):
             self.err_url = ""
             self.err_btn.hide()
 
-    def report(self, what, msg, url=""):
-        self.err_url = url
+    def report(self, what, msg, url="", playing=False):
+        """`playing`: el fallo es del episodio que se intentaba ver; sobra al abrir otro."""
+        self.err_url, self.err_playing = url, playing
         self.err_text = "\n".join(x for x in (f"AnimeR {update.VERSION}", what, url, msg) if x)
         self.err_btn.setText(f"⚠  {what[:60]} — clic para copiar el error")
         self.err_btn.setToolTip(f"<p>{html.escape(msg[:600])}</p>")
@@ -1195,12 +1235,25 @@ class Player(QMainWindow):
             self.status.showMessage("Cargando metadatos…")
             self.fetch_list(S.load, self.st, text)
 
+    def show_yt(self):
+        self.url.setText("yt:")
+        self.side.show()
+        self.side_on = True
+        self.load()
+
     def fetch_list(self, fn, *args):
         """Carga o búsqueda: si mientras tanto se pide otra, la respuesta vieja (o su error) se descarta."""
         self.loads += 1
         n = self.loads
+        self.show_notice("")
         self.run(fn, lambda eps: n == self.loads and self.loaded(eps), *args,
-                 bad=lambda m: n == self.loads and self.status.showMessage(m, 10000))
+                 bad=lambda m: n == self.loads and self.show_notice(m.removeprefix("ValueError: ").removeprefix("Blocked: ")))
+
+    def show_notice(self, text):
+        self.notice.setText(text)
+        self.notice.setVisible(bool(text) and not self.only_video())
+        if text:
+            self.status.clearMessage()  # ya no se está cargando
 
     def loaded(self, eps):
         self.eps = eps
@@ -1233,7 +1286,21 @@ class Player(QMainWindow):
         elif eps:
             self.play(0)
 
-    def play(self, i, qidx=0, seek=0, failed={}):
+    def saved_ms(self, ep):
+        """El «Te quedaste en» de un episodio; 0 si ya lo terminaste."""
+        e = self._entry(ep) or {}
+        return 0 if e.get("seen") else e.get("ms", 0)
+
+    def position(self):
+        """El minuto del episodio abierto, también si aún no ha arrancado o se ha caído (VLC diría 0 o -1)."""
+        if self.pending_seek or self.loading:
+            return self.pending_seek
+        if self.player.get_state() in (vlc.State.Playing, vlc.State.Paused):
+            return max(self.player.get_time(), 0)
+        return self.saved_ms(self.cur)
+
+    def play(self, i, qidx=0, seek=None, failed={}):
+        """Sin `seek`, sigue en el minuto guardado del episodio."""
         if not 0 <= i < len(self.eps):
             return
         if self.eps[i].get("open"):  # resultado de búsqueda -> cargar los episodios de esa serie
@@ -1242,8 +1309,12 @@ class Player(QMainWindow):
         prev, new = self.cur, self.eps[i]
         if prev is not None and prev is not new and self.cur_seen and self.st["del_episode"]:
             self.drop(prev)
-        self.i, self.token, self.cur, self.loading = i, self.token + 1, new, True
+        seek = self.saved_ms(new) if seek is None else seek
+        self.i, self.token, self.cur, self.loading, self.pending_seek = i, self.token + 1, new, True, seek
         self.cur_seen = False
+        if self.err_playing:
+            self.err_playing = False
+            self.err_btn.hide()
         self.stage.setCurrentWidget(self.video)
         if not self.go:  # si no, el buscador se queda las flechas y el espacio (con autoplay no: podrías estar escribiendo)
             self.video.setFocus()
@@ -1258,7 +1329,7 @@ class Player(QMainWindow):
             if t != self.token:
                 return
             if not self.on_list():  # se buscó otra cosa mientras tanto: el índice ya apunta a otro episodio
-                self.loading = False
+                self.load_failed()
                 return self.status.showMessage(msg, 10000)
             qs, k = new.get("qualities") or [], new.get("qsel", qidx)
             bad = {**failed, k: msg}
@@ -1267,14 +1338,20 @@ class Player(QMainWindow):
                 self.status.showMessage(f"{qs[k][0]} falló, probando {qs[nxt][0]}…", 8000)
                 self.play(i, nxt, seek, bad)
             elif len(bad) > 1:
-                self.loading = False
+                self.load_failed()
                 self.offer_alternatives(new, qs)
-                self.report("Ningún servidor funcionó", "\n".join(f"{qs[n][0]}: {m}" for n, m in bad.items()), new.get("html") or new.get("page") or "")
+                self.report("Ningún servidor funcionó", "\n".join(f"{qs[n][0]}: {m}" for n, m in bad.items()), new.get("html") or new.get("page") or "", playing=True)
             else:
-                self.loading = False
+                self.load_failed()
                 self.offer_alternatives(new, qs)
-                self.report("No se pudo reproducir", msg + ("\nPuedes verlo eligiendo Mega o HLS en «Calidad»." if self.alts else ""), new.get("html") or new.get("page") or "")
-        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_q"] if qidx == 0 and not failed else None, bad=next_server)
+                self.report("No se pudo reproducir", msg + ("\nPuedes verlo eligiendo Mega o HLS en «Calidad»." if self.alts else ""), new.get("html") or new.get("page") or "", playing=True)
+        self.run(S.resolve, lambda url, t=self.token: self.start(t, i, qidx, seek, url), self.st, new, qidx, self.st["pref_yt" if S.is_yt(new.get("html")) else "pref_q"] if qidx == 0 and not failed else None, bad=next_server)
+
+    def load_failed(self):
+        """VLC suelta el episodio anterior: si siguiera, su minuto y su final se apuntarían al que ha fallado (y se saltaría al siguiente)."""
+        self.loading = False
+        self.player.stop()
+        self.player.set_media(None)
 
     def resume_series(self):
         if self.resume_at:
@@ -1305,9 +1382,17 @@ class Player(QMainWindow):
         if local and ep["qualities"] is None and ep.get("html"):  # descargado: los demás reproductores se buscan aparte
             self.run(S.engines, lambda res, t=token: self.got_players(t, res[0]), self.st, dict(ep), bad=lambda m: None)
         media = self.inst.media_new(self.gw.register(url, ep.get("referer"))) if url.startswith("https://") else self.inst.media_new_path(url)
+        if seek > 0:  # saltar después de arrancar no vale: si se pausa enseguida, VLC pierde el salto y vuelve al principio
+            media.add_option(f":start-time={seek / 1000}")
+        yt = S.is_yt(ep.get("html")) and not local
+        if yt:
+            if ep.get("audio"):
+                media.add_option(f":input-slave={self.gw.register(ep['audio'])}")
+            for _, sub in ep["subs"]:
+                media.slaves_add(vlc.MediaSlaveType.subtitle, 4, self.gw.register(sub, sub=True).encode())
         self.player.set_media(media)
         self.player.set_rate((0.75, 1, 1.25, 1.5, 2)[self.speed.currentIndex()])
-        if not local:  # la resolución de tu archivo no es la de ningún reproductor
+        if not local and not yt:  # la resolución de tu archivo no es la de ningún reproductor
             self.run(S.probe_res, lambda res, t=token, n=min(qidx, len(qs) - 1): self.show_res(t, n, res), media.get_mrl() if url.startswith("https://") else url)
         go, self.go = self.go and self.stage.currentWidget() is self.video, False
         self.hold = not go  # se abre el vídeo ya (barra y calidad usables) y se deja en pausa en el primer fotograma
@@ -1361,6 +1446,8 @@ class Player(QMainWindow):
     def offer_alternatives(self, ep, qs):
         self.status.clearMessage()
         self.fill_quality(ep, qs, -1)
+        self.setWindowTitle(f"AnimeR — {ep['title']}")
+        self.update_now()
         if self.alts:
             self.status.showMessage("Elige Mega o HLS en «Calidad» para descargarlo y verlo", 30000)
 
@@ -1381,19 +1468,21 @@ class Player(QMainWindow):
         if self.mine and q == len(self.qbase):
             self.cur.pop("online", None)
             self.go = True
-            return self.play(self.i, 0, self.player.get_time())
+            return self.play(self.i, 0, self.position())
         if q >= len(self.qbase):
             return self.download_via(self.alts[q - len(self.qbase) - self.mine])
         self.cur["online"] = True
         if self.qbase[q] != "Local":
-            self.st["pref_q"] = self.qbase[q]
+            self.st["pref_yt" if S.is_yt(self.cur.get("html")) else "pref_q"] = self.qbase[q]
             config.save_settings(self.st)
         self.go = True
-        self.play(self.i, q, self.player.get_time())
+        self.play(self.i, q, self.position())
 
     def update_now(self):
         ep = self.cur or {}
-        self.now.setText("  ·  ".join(x for x in (ep.get("show"), ep.get("title"), self.quality.currentText()) if x))
+        text = "  ·  ".join(x for x in (ep.get("show"), ep.get("title"), self.quality.currentText(), ep.get("lang")) if x)
+        self.now.setText(text)
+        self.now.setToolTip(f"<p>{html.escape(text)}</p>" if text else "")
 
     def show_res(self, token, n, res):
         """Muestra la resolución real en el selector de calidad (la web solo da 'Subtitulado/Latino · servidor')."""
@@ -1450,7 +1539,7 @@ class Player(QMainWindow):
     def find_sequel(self):
         """En el último episodio de la lista, mira una vez si hay siguiente temporada."""
         ep = self.cur
-        if ep is None or "sequel" in ep or self.loading or not ep.get("series_url") or not self.on_list() or self.i + 1 != len(self.eps):
+        if ep is None or "sequel" in ep or self.loading or not ep.get("series_url") or S.is_yt(ep["series_url"]) or not self.on_list() or self.i + 1 != len(self.eps):
             return
         ep["sequel"] = None
 
@@ -1520,14 +1609,14 @@ class Player(QMainWindow):
             host, show, sh = g[0]
             url = self.series_of(sh)
             cover, show_name = sh.get("cover") or "", re.sub(r"\s+Episodio\s+\d+.*$", "", show)  # nombres guardados por versiones anteriores
-            n = re.search(r"(\d+)/?$", sh["url"])
+            n = self.ep_label(sh)
             new = self.new_episodes(g)
             icon = self.with_progress(self.icon(cover, blank=True), sh["eps"].get(sh["url"], {}))
             if new:
                 icon = self.with_badge(icon, f"+{new} nuevo{'s' if new > 1 else ''}")
             if self.downloaded(sh, ents):
                 icon = self.with_badge(icon, "⬇ Descargado", bottom=True)
-            it = QListWidgetItem(icon, show_name + (f"\nEpisodio {n[1]}" if n else ""))
+            it = QListWidgetItem(icon, (show_name if len(show_name) <= 40 else show_name[:39] + "…") + (f"\n{n}" if n else ""))
             it.setData(Qt.ItemDataRole.UserRole, (host, show))
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             it.setSizeHint(QSize(172, 302))  # sin esto Qt corta el «Episodio N» cuando el título ocupa dos líneas
@@ -1546,6 +1635,13 @@ class Player(QMainWindow):
             it.setSizeHint(QSize(172, 302))
             self.home.addItem(it)
         self.empty.setVisible(not groups and not only)
+
+    @staticmethod
+    def ep_label(sh):
+        """«Episodio N» de lo último visto. En YouTube el número está en el título: la dirección es un código que puede acabar en cifras."""
+        yt = S.is_yt(sh["url"])
+        n = S.ep_number(sh["eps"].get(sh["url"], {}).get("title", "")) if yt else (m := re.search(r"(\d+)/?$", sh["url"])) and m[1]
+        return f"Episodio {n}" if n else ""
 
     @staticmethod
     def with_progress(icon, e):
@@ -1618,6 +1714,13 @@ class Player(QMainWindow):
         self.sync_stage()
         if not self.cat_page:
             self.reload_catalog()
+
+    def show_ytdl(self):
+        if self.stage.currentWidget() is self.video:
+            self.go = self.hold = False
+            self.player.set_pause(1)
+        self.stage.setCurrentWidget(self.ytdl)
+        self.sync_stage()
 
     def reload_catalog(self):
         self.cat_page, self.cat_pages = 0, 1
@@ -1769,7 +1872,7 @@ class Player(QMainWindow):
         # lo ya subido a AnimeAV1 manda; para otras webs, lo emitido según AniList
         aired = next((self.sched[s]["n"] for _, _, sh in group if (s := self.slug(self.series_of(sh))) in self.sched),
                      next((self.airing[sh["aid"]] for _, _, sh in group if sh.get("aid") in self.airing), 0))
-        seen = [int(n[1]) for _, _, sh in group for url, e in sh["eps"].items() if e.get("seen") and (n := re.search(r"(\d+)/?$", url))]
+        seen = [int(n[1]) for _, _, sh in group for url, e in sh["eps"].items() if e.get("seen") and not S.is_yt(url) and (n := re.search(r"(\d+)/?$", url))]
         return max(aired - max(seen), 0) if aired and seen else 0
 
     @staticmethod
@@ -1878,6 +1981,15 @@ class Player(QMainWindow):
             self._entry(ep)["seen"] = v
             self.save_hist()
 
+    def seen_until(self, r):
+        """Marca como vistos el episodio r y los anteriores (serie empezada en otro sitio)."""
+        last = self.eps[r]
+        self.record(last)
+        eps = self.hist[urlparse(last["html"]).hostname][last.get("show") or "(sin nombre)"]["eps"]
+        for e in self.eps[:r + 1]:
+            eps.setdefault(e["html"], {"title": e["title"]})["seen"] = True
+        self.save_hist()
+
     def save_hist(self):
         config.save_history(self.hist)
         self.fill_list()
@@ -1887,6 +1999,8 @@ class Player(QMainWindow):
 
     def fill_list(self):
         row = self.i if self.on_list() else -1
+        last, self.listed = getattr(self, "listed", (None, -1)), (self.eps, row)
+        keep = self.list.verticalScrollBar().value() if last[0] is self.eps and last[1] == row else None  # misma lista: no se mueve de donde la dejaste
         self.list.clear()
         seen = 0
         for n, e in enumerate(self.eps):
@@ -1898,6 +2012,7 @@ class Player(QMainWindow):
             status = ["✓ Visto" if done else f"Te quedaste en {ms // 60}:{ms % 60:02d}" if frac and ms else "", "En tu PC" if dl else ""]
             status = "  ·  ".join(x for x in status if x)
             it = QListWidgetItem(e["title"] + (f"\n{status}" if status else ""))
+            it.setToolTip(f"<p>{html.escape(e['title'])}</p>")
             if done:
                 it.setForeground(QColor("#7d8494"))
             img, size = (e.get("cover"), (212, 300)) if e.get("open") else (self.thumb(e), (320, 180))
@@ -1920,16 +2035,21 @@ class Player(QMainWindow):
             if n is not None:
                 self.resume_at = (n, ms)
                 text = f"▶  {'Continuar' if touched else 'Empezar'}: {self.eps[n]['title']}"
-                self.resume_btn.setText(text.replace("&", "&&"))
+                self.resume_btn.setText(self.resume_btn.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, self.side.minimumWidth() - 60).replace("&", "&&"))
+                self.resume_btn.setToolTip(f"<p>{html.escape(text[3:])}</p>")
                 self.resume_btn.setAccessibleName(text[3:])
         self.resume_btn.setVisible(self.resume_at is not None)
         self.list.setIconSize(QSize(96, 54) if any(self.thumb(e) for e in self.eps) else QSize(46, 64))
         show = (self.eps[0].get("show") if self.eps else "") or ""
-        self.ephead.setText(f"<b style='font-size:15px'>{html.escape(show)}</b><br><span style='color:#8a93a6'>{len(self.eps)} episodios · {seen} vistos · clic para reproducir</span>" if self.eps else "")
+        info = f"{len(self.eps)} resultados · clic para abrir" if self.eps and self.eps[0].get("open") else f"{len(self.eps)} episodios · {seen} vistos · clic para reproducir"
+        self.ephead.setText(f"<b style='font-size:15px'>{html.escape(show)}</b><br><span style='color:#8a93a6'>{info}</span>" if self.eps else "")
         self.ephead.setVisible(bool(self.eps))
         if not self.eps:
             self.placeholder(self.list, "Aquí aparecerán los episodios.\nPega una dirección o usa el buscador.")
         self.list.setCurrentRow(row)
+        if keep is not None:
+            self.list.doItemsLayout()  # recién rellenada, la barra aún no sabe cuánto mide
+            self.list.verticalScrollBar().setValue(keep)
 
     @staticmethod
     def placeholder(w, text):
@@ -1938,6 +2058,8 @@ class Player(QMainWindow):
 
     def fill_tree(self):
         self.tree.blockSignals(True)
+        keep, hosts = self.tree.verticalScrollBar().value(), [self.tree.topLevelItem(n) for n in range(self.tree.topLevelItemCount())]
+        opened = {h.child(n).data(0, Qt.ItemDataRole.UserRole) for h in hosts for n in range(h.childCount()) if h.child(n).isExpanded()}
         self.tree.clear()
         first = {(g[0][0], g[0][1]) for g in self.groups()}
         for host, shows in reversed(self.hist.items()):
@@ -1951,21 +2073,24 @@ class Player(QMainWindow):
                     continue
                 nseen = sum(1 for e in sh["eps"].values() if e["seen"])
                 si = QTreeWidgetItem(hi, [f"{show}      {nseen}/{len(sh['eps'])} vistos"])
+                si.setToolTip(0, f"<p>{html.escape(show)}</p>")
                 si.setForeground(0, QColor("#e8e8ec") if nseen < len(sh["eps"]) else QColor("#7d8494"))
                 si.setData(0, Qt.ItemDataRole.UserRole, (host, show))
                 if sh.get("cover"):
                     si.setIcon(0, self.icon(sh["cover"], True))
-                for url, e in sorted(sh["eps"].items(), key=lambda kv: S.natural_key(kv[0])):
+                for url, e in sorted(sh["eps"].items(), key=lambda kv: S.natural_key(kv[1]["title"] if S.is_yt(kv[0]) else kv[0])):
                     ei = QTreeWidgetItem(si, [e["title"]])
                     if e["seen"]:
                         ei.setForeground(0, QColor("#7d8494"))
                     ei.setFlags(ei.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     ei.setCheckState(0, Qt.CheckState.Checked if e["seen"] else Qt.CheckState.Unchecked)
                     ei.setData(0, Qt.ItemDataRole.UserRole, (host, show, url))
-                si.setExpanded(bool(self.eps) and (self.eps[0].get("show") or "") == show)  # abre la serie que estás viendo
+                si.setExpanded((host, show) in opened or bool(self.eps) and (self.eps[0].get("show") or "") == show)  # las que tenías abiertas y la que estás viendo
             hi.setExpanded(True)
         if not self.hist:
             self.placeholder(self.tree, "Aquí verás lo último que has visto,\nordenado por web y serie.")
+        self.tree.doItemsLayout()
+        self.tree.verticalScrollBar().setValue(keep)
         self.tree.blockSignals(False)
 
     def tree_changed(self, it):
@@ -1976,6 +2101,11 @@ class Player(QMainWindow):
 
     def tree_open(self, it):
         d = it.data(0, Qt.ItemDataRole.UserRole)
+        sh = self.hist[d[0]][d[1]] if len(d) > 1 else {}
+        if S.is_yt(sh.get("series")):  # la dirección de un vídeo no lleva a su lista: se abre la serie en ese episodio
+            self.want, self.want_next = d[2] if len(d) == 3 else sh["url"], len(d) == 2
+            self.url.setText(sh["series"])
+            return self.load()
         self.want, self.want_next = d[2] if len(d) == 3 else None, False
         self.url.setText(d[2] if len(d) == 3 else self.hist[d[0]][d[1]]["url"] if len(d) == 2 else f"https://{d[0]}/")
         self.load()
@@ -2042,7 +2172,7 @@ class Player(QMainWindow):
             for it in node["items"]:
                 ii = QTreeWidgetItem(parent, [it["title"]])
                 ii.setData(0, Qt.ItemDataRole.UserRole, ("i", it["url"]))
-                ii.setToolTip(0, it["url"])
+                ii.setToolTip(0, f"<p>{html.escape(it['title'])}<br>{html.escape(it['url'])}</p>")
                 if it["cover"]:
                     ii.setIcon(0, self.icon(it["cover"], True))
         build(self.bmtree, self.bm, ())
@@ -2050,6 +2180,8 @@ class Player(QMainWindow):
     @staticmethod
     def thumb(ep):
         """Captura del episodio en AnimeAV1 (sale del número de la portada de la serie), o ""."""
+        if S.is_yt(ep.get("html")):
+            return (ep.get("cover") or "").replace("/mqdefault.", "/hqdefault.")  # otra dirección que la portada: cada imagen se guarda a un solo tamaño
         i = re.search(r"cdn\.animeav1\.com/covers/(\d+)\.", ep.get("cover") or "")
         n = re.search(r"animeav1\.com/media/[\w-]+/(\d+)/?$", ep.get("html") or "")
         return f"https://cdn.animeav1.com/screenshots/{i[1]}/{n[1]}.jpg" if i and n else ""
@@ -2109,7 +2241,8 @@ class Player(QMainWindow):
 
         def done(data):
             pm = QPixmap()
-            if pm.loadFromData(data):
+            # solo fotos: un SVG de la web podría leer archivos del PC o de la red
+            if data.startswith((b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8")) and pm.loadFromData(data):
                 w, h = size
                 pm = pm.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                 ic = self.covers[url] = QIcon(pm.copy((pm.width() - w) // 2, (pm.height() - h) // 2, w, h))  # todas del mismo tamaño
@@ -2208,12 +2341,16 @@ class Player(QMainWindow):
         chosen = ep.get("engine") or ep.get("via")  # elegido a mano: vale aunque ya esté descargado
         if chosen and ep.get("html"):
             ep = {x: y for x, y in ep.items() if x != "key"}
+        if S.is_yt(ep.get("html") or ep.get("page")):  # se bajan desde «Descargar vídeos», solo si se pide
+            return
         k = lib.key(ep)
+        if not k:
+            return self.report("No se puede descargar", f"«{ep['title']}» no tiene una dirección que identifique el episodio")
         if chosen and self.dl_busy and lib.key(self.dl_cur) == k:
             return self.status.showMessage("Este episodio ya se está descargando", 5000)
         if chosen:
             self.dlq = [q for q in self.dlq if lib.key(q) != k]
-        if ep.get("open") or ep.get("key") or not k or (not chosen and lib.get(ep)) or any(lib.key(q) == k for q in self.dlq) or (self.dl_busy and lib.key(self.dl_cur) == k):
+        if ep.get("open") or ep.get("key") or (not chosen and lib.get(ep)) or any(lib.key(q) == k for q in self.dlq) or (self.dl_busy and lib.key(self.dl_cur) == k):
             return
         self.failed = [q for q in self.failed if lib.key(q) != k]
         self.dlq.append(ep)
@@ -2233,7 +2370,9 @@ class Player(QMainWindow):
         self.run(S.save, lambda res, ep=ep: self.dl_done(ep, res), self.st, dict(ep), 0, lambda: self.dl_stop,
                  lambda n, size: setattr(self, "dl_info", (n, size)), bad=self.dl_fail)
 
-    def offer_ffmpeg(self):
+    def offer_ffmpeg(self, then=None):
+        """`then`: qué hacer con ffmpeg ya instalado, además de seguir con la cola."""
+        self.installing = True
         if QMessageBox.question(self, "Falta ffmpeg", "Para descargar hace falta ffmpeg, un programa gratuito que comprueba los vídeos. "
                                 "¿Instalarlo ahora? Son unos 80 MB y solo se hace una vez.") != QMessageBox.StandardButton.Yes:
             return self.no_ffmpeg()
@@ -2244,6 +2383,8 @@ class Player(QMainWindow):
             self.status.showMessage("ffmpeg instalado", 5000)
             self.next_dl()
             self.save_pending()
+            if then:
+                then()
 
         def bad(msg):
             self.report("No se pudo instalar ffmpeg", msg)
@@ -2400,12 +2541,16 @@ class Player(QMainWindow):
         if self.eps[0].get("open"):  # resultado de búsqueda = una serie entera
             e = self.eps[r]
             m.addAction("Abrir serie", lambda _=False: self.play(r))
-            m.addAction("Descargar serie…", lambda _=False: self.dl_series(e["open"]))
+            if not S.is_yt(e["open"]):
+                m.addAction("Descargar serie…", lambda _=False: self.dl_series(e["open"]))
             self.bm_submenu(m, e["title"], e["open"], e.get("cover", ""))
             return m.exec(self.list.viewport().mapToGlobal(pos))
+        if self.eps[r].get("html") and not self.st["ephemeral"]:
+            m.addAction("Marcar como vistos hasta aquí", lambda _=False: self.seen_until(r))
         m.addAction("Descargar este episodio…", lambda _=False: self.dl_dialog(r, 1))
-        m.addAction("Descargar varios episodios… (cuántos / cuáles)", self.dl_dialog)
-        m.addAction(f"Descargar toda la serie / temporada ({len(self.eps)})…", lambda _=False: self.dl_dialog(0, len(self.eps)))
+        if not S.is_yt(self.eps[r].get("html")):
+            m.addAction("Descargar varios episodios… (cuántos / cuáles)", self.dl_dialog)
+            m.addAction(f"Descargar toda la serie / temporada ({len(self.eps)})…", lambda _=False: self.dl_dialog(0, len(self.eps)))
         m.addAction("Cancelar descargas", self.dl_cancel)
         e0 = self.eps[0]
         if e0.get("series_url"):
@@ -2413,6 +2558,9 @@ class Player(QMainWindow):
         m.exec(self.list.viewport().mapToGlobal(pos))
 
     def dl_dialog(self, start=None, count=None):
+        if self.eps and S.is_yt(self.eps[0].get("html")):  # un episodio de YouTube: su enlace pasa a «Descargar vídeos»
+            self.ytdl.add_link(self.eps[max(self.i, 0) if start is None or start is False else start]["html"])
+            return self.show_ytdl()
         if not self.eps or self.eps[0].get("open") or (self.eps[0].get("key") and not self.eps[0].get("html")):
             return self.status.showMessage("Abre primero una serie para elegir qué descargar", 4000)
         d = DownloadDialog(self.eps, max(self.i, 0) if start is None or start is False else start, self.st, self)
@@ -2430,6 +2578,7 @@ class Player(QMainWindow):
         covers = {name: sh["cover"] for h in self.hist.values() for name, sh in h.items() if sh.get("cover")}
         for show, items in sorted(shows.items()):
             si = QTreeWidgetItem(self.dltree, [f"{show}  ({len(items)})"])
+            si.setToolTip(0, f"<p>{html.escape(show)}</p>")
             if show in covers:
                 si.setData(0, Qt.ItemDataRole.UserRole + 1, covers[show])
                 si.setIcon(0, self.icon(covers[show], True))
@@ -2471,7 +2620,7 @@ class Player(QMainWindow):
 
     def dl_show(self, path):
         if sys.platform == "win32":
-            subprocess.Popen(["explorer", f"/select,{path}"])
+            subprocess.Popen([os.path.join(os.environ["SystemRoot"], "explorer.exe"), f"/select,{path}"])  # ruta entera: si no, valdría un explorer.exe de la carpeta actual
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
@@ -2519,11 +2668,16 @@ class Player(QMainWindow):
             m.exec(self.dltree.viewport().mapToGlobal(pos))
 
     def dl_delete(self):
-        for it in self.dltree.selectedItems():
-            d = it.data(0, Qt.ItemDataRole.UserRole)
-            ks = [d[1]] if len(d) == 2 else [k for k, e in lib.entries().items() if e["show"] == d[0]]
-            for k in ks:
-                self.trash_add(lib.forget(k))
+        ents = lib.entries()
+        ks = [k for k in self.dl_keys() if k in ents]
+        if not ks:
+            return
+        what = f"«{ents[ks[0]]['title']}»" if len(ks) == 1 else f"{len(ks)} episodios"
+        if QMessageBox.question(self, "Borrar descargas", f"<p>¿Borrar {html.escape(what)} del disco ({sum(ents[k]['size'] for k in ks) >> 20} MB)? No se puede deshacer.</p>",
+                                defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        for k in ks:
+            self.trash_add(lib.forget(k))
         self.trash_try()
         self.fill_dl()
 
@@ -2565,14 +2719,16 @@ class Player(QMainWindow):
         self.play(self.i + d)
 
     def toggle(self):
-        if self.cur is not None and self.stage.currentWidget() is self.home:  # Espacio en la portada: volver al vídeo, no sonar a escondidas
-            return self.go_home()
+        if self.cur is not None and self.stage.currentWidget() is not self.video:  # Espacio en la portada o el catálogo: volver al vídeo, no sonar a escondidas
+            return self.stage.setCurrentWidget(self.video)
         if self.hold:  # pulsó ⏯ mientras cargaba: reproducir en cuanto esté listo
             self.hold = False
             self.player.audio_set_mute(False)
             return
         if self.player.get_state() in (vlc.State.NothingSpecial, vlc.State.Stopped, vlc.State.Ended):
             self.player.stop()  # en Ended, libVLC ignora play() si no se para antes
+            if media := self.player.get_media():
+                media.add_option(":start-time=0")  # verlo otra vez es desde el principio
             self.player.play()
         else:
             self.player.pause()
@@ -2588,6 +2744,7 @@ class Player(QMainWindow):
         self.back.hide()
         for w in (self.bar, self.ctrl, self.status, self.now):
             w.setVisible(not on)
+        self.notice.setVisible(not on and bool(self.notice.text()))
         self.side.setVisible(not on and self.side_on)
         self.dlstrip.setVisible(self.dl_busy and not on)
         self.root_lay.setContentsMargins(*((0, 0, 0, 0) if on else (14, 12, 14, 6)))
@@ -2713,11 +2870,10 @@ class Player(QMainWindow):
         if state in (vlc.State.Playing, vlc.State.Paused):
             self.find_op()
             self.find_sequel()
-        if state == vlc.State.Playing:
-            if self.pending_seek:
-                self.player.set_time(self.pending_seek)
-                self.pending_seek = 0
-            if self.hold:
+            if not self.loading and self.player.get_time() > 0:
+                self.pending_seek = 0  # ya está en su minuto
+        if state == vlc.State.Playing and not self.loading:  # cargando, lo que suena es aún el episodio anterior
+            if self.hold and not self.pending_seek:  # en pausa cuando ya está en su minuto, no antes
                 self.hold = False
                 self.player.set_pause(1)
                 self.player.audio_set_mute(False)
@@ -2735,7 +2891,7 @@ class Player(QMainWindow):
         if state == vlc.State.Error and not self.loading and self.cur is not None and self.cur is not getattr(self, "failed_ep", None):
             self.failed_ep = self.cur
             self.status.showMessage("Este servidor no se pudo reproducir: prueba otra opción en Calidad", 15000)
-            self.report("VLC no pudo reproducir", self.quality.currentText(), self.cur.get("html") or self.cur.get("page") or "")
+            self.report("VLC no pudo reproducir", self.quality.currentText(), self.cur.get("html") or self.cur.get("page") or "", playing=True)
         if not self.slider.isSliderDown():
             self.slider.setValue(int(max(self.player.get_position(), 0) * 1000))
         t, n = max(self.player.get_time(), 0) // 1000, max(self.player.get_length(), 0) // 1000
@@ -2752,7 +2908,8 @@ class Player(QMainWindow):
             self.save_resume()
 
     def save_resume(self):
-        if not self.st["ephemeral"] and not self.loading and self.on_list():
+        started = not self.pending_seek and self.player.get_state() in (vlc.State.Playing, vlc.State.Paused, vlc.State.Ended)
+        if started and not self.st["ephemeral"] and not self.loading and self.on_list():
             ms = max(self.player.get_time(), 0)
             if not self.cur.get("key"):  # «lo último que viste» es de la lista de la web
                 config.save_resume(self.source, self.i, ms)
@@ -2787,6 +2944,7 @@ class Player(QMainWindow):
     def update_ask(self):
         i = self.new
         m = QMessageBox(QMessageBox.Icon.Question, "Actualización disponible", f"AnimeR {i['version']} (tienes la {update.VERSION}). ¿Actualizar ahora?", parent=self)
+        m.setTextFormat(Qt.TextFormat.PlainText)  # las notas vienen de internet: nunca como HTML
         m.setInformativeText(i["notes"])
         go = m.addButton("Actualizar", QMessageBox.ButtonRole.AcceptRole)
         m.addButton("Más tarde", QMessageBox.ButtonRole.RejectRole)
@@ -2798,7 +2956,8 @@ class Player(QMainWindow):
     def update_apply(self, staged):
         if staged is None:
             return QMessageBox.information(self, "AnimeR", "Código actualizado. Cierra y vuelve a abrir la app.")
-        self.close()
+        if not self.close():  # hay un vídeo bajándose y ha preferido seguir: la actualización, otra vez
+            return
         try:
             update.apply(staged)
         except Exception as e:  # la ventana ya se cerró: el aviso sale suelto
@@ -2807,6 +2966,8 @@ class Player(QMainWindow):
 
     def apply_settings(self, new):
         self.st = {**self.st, **new}
+        with self.proxy.lock:
+            self.proxy.extra.clear()  # un dominio que acabas de quitar deja de valer ya, no al reiniciar
         config.save_settings(self.st)
         self.apply_voices()
         self.snow.sync()
@@ -2827,6 +2988,8 @@ class Player(QMainWindow):
             self.sfx.play()
 
     def closeEvent(self, e):
+        if not self.ytdl.can_close():
+            return e.ignore()
         self.st.update(geometry=bytes((self.normal_geo if self.mini else self.saveGeometry()).toBase64()).decode(), volume=self.vol.value())
         config.save_settings(self.st)
         self.save_resume()
@@ -2853,6 +3016,9 @@ class Player(QMainWindow):
                 self.trash_add(ent["path"])
             self.trash_try()
             (config.DIR / "downloads.json").unlink(missing_ok=True)
+            for name in ("history", "resume", "pending", "downloads"):  # también sus copias dañadas; las de ajustes y marcadores se quedan
+                for p in config.DIR.glob(f"{name}.roto-*"):
+                    p.unlink(missing_ok=True)
         super().closeEvent(e)
 
 
@@ -2874,7 +3040,6 @@ def self_check():
                 assert ff and ff.startswith(sys._MEIPASS), f"{name} no va dentro de la app: {ff}"
                 subprocess.run([ff, "-version"], check=True, capture_output=True, timeout=30)
     except Exception:  # la ventana de error de un .exe se quedaría esperando un clic
-        import traceback
         import tempfile
         Path(tempfile.gettempdir(), "animer-comprobar.log").write_text(traceback.format_exc(), encoding="utf-8")
         return 1
@@ -2897,6 +3062,8 @@ if __name__ == "__main__":
     if "--comprobar" in sys.argv:
         sys.exit(self_check())
     w = Player()
+    # sin esto, PyQt cierra la app de golpe ante cualquier fallo suelto (p. ej. no poder guardar el historial)
+    sys.excepthook = lambda *e: w.report("Fallo interno", "".join(traceback.format_exception(*e)))
     w.show()
     run_mine(w)
     # la animación de arranque de Luca y Cris (w.intro) está desactivada a petición: se conserva el código

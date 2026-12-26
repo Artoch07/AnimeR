@@ -1,7 +1,6 @@
 """Biblioteca de descargas: índice {clave: {show, title, path, sha256, size}} en ~/.zeroweb_player/downloads.json.
 El índice no se fía de sí mismo: solo se usan rutas dentro de la carpeta de descargas y con el hash guardado."""
 import hashlib
-import json
 import re
 import shutil
 import sys
@@ -19,31 +18,32 @@ _cache = {}
 
 def _load():
     p = _index()
-    try:
-        s = p.stat()
+    with config.lock:
+        try:
+            s = p.stat()
+        except FileNotFoundError:
+            return {}
         sig = (str(p), s.st_mtime_ns, s.st_size)
         if _cache.get("sig") == sig:  # el índice se vuelve a leer solo si ha cambiado
             return dict(_cache["data"])
-        raw = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    ok = ("show", "title", "path", "sha256")
-    data = {k: {**v, "size": v["size"] if isinstance(v.get("size"), int) else 0} for k, v in raw.items() if isinstance(v, dict) and all(isinstance(v.get(f), str) for f in ok)} if isinstance(raw, dict) else {}
-    _cache.update(sig=sig, data=data)
-    return dict(data)
+        raw = config.read_json(p, {})
+        ok = ("show", "title", "path", "sha256")
+        data = {k: {**v, "size": v["size"] if isinstance(v.get("size"), int) else 0} for k, v in raw.items() if isinstance(v, dict) and all(isinstance(v.get(f), str) for f in ok)}
+        _cache.update(sig=sig, data=data)
+        return dict(data)
 
 
 def _save(d):
-    config.DIR.mkdir(exist_ok=True)
-    _index().write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    config.write_json(_index(), d)
 
 
 def key(ep):
-    return ep.get("key") or ep.get("html") or ep.get("page") or ep.get("ia")
+    return ep.get("key") or ep.get("html") or ep.get("page") or ep.get("ia")  # «ia»: pendientes de cuando Archive.org era una fuente
 
 
 def _safe(s):
-    return re.sub(r"[^\w\-. ()]+", "_", s).strip(" .")[:60] or "x"
+    s = re.sub(r"[^\w\-. ()]+", "_", s).strip(" .")[:60].rstrip(" .") or "x"
+    return "_" + s if re.match(r"(con|prn|aux|nul|com\d|lpt\d) *(\.|$)", s, re.I) else s  # para Windows son aparatos, no carpetas
 
 
 def dest(ep):
@@ -84,17 +84,19 @@ def verify(entry):
 
 
 def add(ep, path, digest):
-    d = _load()
-    d[key(ep)] = {"show": ep.get("show") or "sin_serie", "title": ep["title"], "path": str(path), "sha256": digest,
-                  "size": Path(path).stat().st_size}
-    _save(d)
+    with config.lock:  # leer y guardar van juntos: mover archivos fuera corre en otro hilo
+        d = _load()
+        d[key(ep)] = {"show": ep.get("show") or "sin_serie", "title": ep["title"], "path": str(path), "sha256": digest,
+                      "size": Path(path).stat().st_size}
+        _save(d)
 
 
 def forget(k):
     """Quita la entrada del índice y devuelve la ruta del archivo (borrarlo es cosa del llamador)."""
-    d = _load()
-    e = d.pop(k, None)
-    _save(d)
+    with config.lock:
+        d = _load()
+        e = d.pop(k, None)
+        _save(d)
     return e["path"] if e and _inside(e["path"]) else None
 
 
@@ -114,11 +116,7 @@ def mark_web(path, url, referer=None):
 
 def load_pending():
     """Episodios cuya descarga no terminó (solo los que tienen forma de episodio)."""
-    try:
-        data = json.loads((config.DIR / "pending.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [e for e in (data if isinstance(data, list) else []) if isinstance(e, dict) and isinstance(e.get("title"), str)
+    return [e for e in config.read_json(config.DIR / "pending.json", []) if isinstance(e, dict) and isinstance(e.get("title"), str)
             and isinstance(key(e), str) and isinstance(e.get("subs"), list) and isinstance(e.get("show") or "", str)
             and (e.get("qualities") is None or isinstance(e["qualities"], list))]
 
@@ -127,9 +125,8 @@ def save_pending(eps):
     p = config.DIR / "pending.json"
     if not eps:
         return p.unlink(missing_ok=True)
-    config.DIR.mkdir(exist_ok=True)
     # las direcciones de vídeo caducan: si el episodio se puede volver a resolver desde su página, no se guardan
-    p.write_text(json.dumps([{**e, "qualities": None, "subs": []} if e.get("html") or e.get("page") else e for e in eps], ensure_ascii=False), encoding="utf-8")
+    config.write_json(p, [{**e, "qualities": None, "subs": []} if e.get("html") or e.get("page") else e for e in eps])
 
 
 def move_out(k, dest_dir):

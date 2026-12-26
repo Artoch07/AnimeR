@@ -16,12 +16,15 @@ with _patch("sources.fetch") as _f:
     assert _S.anilist_id({}, "Frieren S2") == 2
     assert _S.anilist_id({}, "Sousou no Frieren") == 0
 
+import os
+import sys
+from pathlib import Path
 import sources as S
 
-A = ["archive.org", "youtube.com"]
-S.check_url("https://archive.org/details/x", A)
-S.check_url("https://ia800.us.archive.org/a.mp4", A)
-for bad in ("http://archive.org/x", "https://evilarchive.org/x", "https://archive.org.evil.com/x", "file:///etc/passwd"):
+A = ["mp4upload.com", "youtube.com"]
+S.check_url("https://mp4upload.com/x", A)
+S.check_url("https://a4.mp4upload.com/a.mp4", A)
+for bad in ("http://mp4upload.com/x", "https://evilmp4upload.com/x", "https://mp4upload.com.evil.com/x", "https://mp4upload.com@evil.com/x", "file:///etc/passwd", "https://archive.org/details/x"):
     try:
         S.check_url(bad, A)
         raise SystemExit(f"FALLO: permitió {bad}")
@@ -66,7 +69,7 @@ assert [e["open"] for e in r] == ["https://h.com/anime/solo"] and r.search == ("
 S.alt_titles = _a
 S._text = _t
 # --- allowlist: sufijos públicos y DNS ---
-assert S.valid_domain("archive.org") and S.valid_domain("192.168.1.5") and not any(S.valid_domain(d) for d in ("com", "ba", "co.uk", "x_y.com", "a b.com"))
+assert S.valid_domain("youtube.com") and S.valid_domain("192.168.1.5") and not any(S.valid_domain(d) for d in ("com", "ba", "co.uk", "x_y.com", "a b.com"))
 try:
     S.check_url("https://evil.com/x", ["com"])
     raise SystemExit("FALLO: 'com' en la allowlist dejó pasar todo")
@@ -75,7 +78,7 @@ except S.Blocked:
 _g = S.socket.getaddrinfo
 S.socket.getaddrinfo = lambda h, p: [(2, 1, 6, "", ("127.0.0.1", 0))]
 try:
-    S._check_dns("https://archive.org/x", "")
+    S._check_dns("https://youtube.com/x", "")
     raise SystemExit("FALLO: dejó pasar un dominio que resuelve a 127.0.0.1")
 except S.Blocked:
     pass
@@ -335,5 +338,117 @@ html_ = '<title>Ver Tempal Episodio 1 Sub Español - AnimeAV1</title><img alt="b
 with mock.patch.object(S, "_text", return_value=html_):
     pp = S._parse({}, "https://animeav1.com/media/tempal/1")
     assert pp.show == "Tempal" and pp.cover == "https://c/2.jpg", (pp.show, pp.cover)
+
+# Archive.org ya no está: lo que quede de antes lo dice, en vez de fallar sin más
+for old in ("https://archive.org/details/x", "ia:algo"):
+    try:
+        S.load({"allowlist": ["archive.org"], "search_site": "https://animeav1.com/"}, old)
+        raise SystemExit(f"FALLO: abrió {old}")
+    except S.Blocked as e:
+        assert "Archive.org ya no está" in str(e)
+for ep in ({"title": "x", "ia": "x", "qualities": None, "subs": []}, {"title": "x", "ia": "x/1", "qualities": [["MPEG4", "https://archive.org/download/x/1.mp4"]], "subs": []}):
+    try:
+        S.prepare({"allowlist": ["archive.org"]}, ep)
+        raise SystemExit("FALLO: resolvió un pendiente de Archive.org")
+    except S.Blocked as e:
+        assert "Archive.org ya no está" in str(e)
+
+# YouTube: número de episodio, orden y canales
+for t, n in (("TOUGEN ANKI: Nikko (S2) EP 12 | MULTI-SUB", 12), ("Umamusume S1:E2 • Let Me", 2), ("Yu-Gi-Oh! GX 1x04 (Anhelo", 4), ("Remi | capítulo 3 -El", 3), ("Season 1, Episode 7", 7),
+             ("Full Episode 01 | x", 1), ("X EP3", 3), ("X EP1-3 | FULL", 1), ("KILL BLUE (2026) Opening", None), ("Cinderella 2025", None)):
+    assert S.ep_number(t) == n, (t, S.ep_number(t))
+v = lambda i, t, d=1400: {"id": i, "title": t, "duration": d, "thumbnails": [{"url": f"https://i.ytimg.com/vi/{i}/hqdefault.jpg?caduca=1"}]}
+ORO = next(iter(S.YT_CHANNELS))
+yt_list = {"channel_id": ORO, "title": "Serie", "entries": [v("c", "S EP 3"), v("x", "Avance EP 4", 40), v("b", "S EP 2"), v("p", "[Vídeo privado]", None), v("a", "S EP 1"), v("e", "Especial")]}
+full = {"channel_id": ORO, "title": "S EP 1", "subtitles": {"en": [{"ext": "vtt", "url": "https://www.youtube.com/en"}], "es-ES": [{"ext": "vtt", "url": "https://www.youtube.com/es"}]}, "formats": [
+    {"format_id": "137", "protocol": "https", "url": "V1080", "height": 1080, "vcodec": "avc1.6", "acodec": "none", "ext": "mp4", "tbr": 1},
+    {"format_id": "399", "protocol": "https", "url": "AV1", "height": 1080, "vcodec": "av01", "acodec": "none", "ext": "mp4", "tbr": 9},
+    {"format_id": "4k", "protocol": "https", "url": "V4K", "height": 2160, "vcodec": "avc1", "acodec": "none", "ext": "mp4"},
+    {"format_id": "270", "protocol": "m3u8_native", "url": "HLS", "height": 1080, "vcodec": "avc1", "acodec": "none", "ext": "mp4"},
+    {"format_id": "136", "protocol": "https", "url": "https://r.googlevideo.com/720", "height": 720, "vcodec": "avc1", "acodec": "none", "ext": "mp4"},
+    {"format_id": "140-es", "protocol": "https", "url": "Aes", "vcodec": "none", "acodec": "mp4a", "ext": "m4a", "language": "es-419", "language_preference": -1},
+    {"format_id": "140", "protocol": "https", "url": "Aja", "vcodec": "none", "acodec": "mp4a", "ext": "m4a", "language": "ja", "language_preference": 10}]}
+with mock.patch.object(S, "_ydl") as y, mock.patch.object(S, "fetch") as fetch_:
+    ex = y.return_value.__enter__.return_value.extract_info
+    ex.side_effect = lambda url, download: full if "watch" in url else yt_list
+    st = {"allowlist": ["youtube.com", "youtu.be", "googlevideo.com"], "proxy": ""}
+    eps = S.load(st, "https://www.youtube.com/watch?v=b&list=PL1")
+    assert [e["html"][-1] for e in eps] == ["a", "b", "c", "e"], eps  # en orden; ni avances ni privados
+    assert eps[0]["show"] == "Serie" and eps[0]["series_url"] == "https://www.youtube.com/playlist?list=PL1" and eps[0]["cover"] == "https://i.ytimg.com/vi/a/mqdefault.jpg"
+    assert all(k.get("geo_bypass") is False and "cookiesfrombrowser" not in k for _, k in y.call_args_list)
+    assert S.prepare(st, eps[0], 0, "720p") == "https://r.googlevideo.com/720" and eps[0]["qualities"][0] == ("1080p", "V1080") and len(eps[0]["qualities"]) == 2
+    assert eps[0]["audio"] == "Aja" and eps[0]["subs"] == [("es-ES", "https://www.youtube.com/es")] and eps[0]["lang"] == "subtítulos en español"
+    no = S.requests.HTTPError("403")
+    fetch_.reset_mock()
+    fetch_.side_effect = [no, no, mock.Mock()]
+    S.prepare(st, eps[0], 0, "720p")
+    assert fetch_.call_count == 3 and fetch_.call_args.args[1] == "Aja", "una dirección que YouTube no sirve se cambia por otra"
+    fetch_.side_effect = no
+    try:
+        S.prepare(st, eps[0], 0, "720p")
+        raise SystemExit("FALLO: reproduce un vídeo sin sonido")
+    except ValueError as e:
+        assert "ahora mismo" in str(e) and fetch_.call_count == 7
+    fetch_.side_effect = None
+    del full["subtitles"]["es-ES"]  # sin subtítulos en español: el doblaje
+    S.prepare(st, eps[0], 0, "720p")
+    assert eps[0]["audio"] == "Aes" and not eps[0]["subs"] and eps[0]["lang"] == "audio en español"
+    try:
+        S.save(st, eps[0])
+        raise SystemExit("FALLO: descargó de YouTube")
+    except S.Blocked:
+        pass
+    full["channel_id"] = "UCotro"
+    try:
+        S.prepare(st, eps[0])
+        raise SystemExit("FALLO: vio un canal que no es oficial")
+    except S.Blocked:
+        pass
+    ex.side_effect = RuntimeError("ERROR: [youtube] x: The uploader has not made this video available in your country\nYou might want to use a VPN")
+    try:
+        S.load(st, "https://youtu.be/abc")
+        raise SystemExit("FALLO: abrió un vídeo bloqueado")
+    except ValueError as e:
+        assert str(e) == "El canal no ofrece este vídeo en tu país"
+    ex.side_effect = lambda url, download: {"channel_id": ORO}
+    S._yt(st, "https://youtu.be/abc", flat=False)
+    assert not y.call_args.kwargs["extractor_args"], "con lang=es YouTube niega algunos vídeos"
+    S._yt(st, "https://www.youtube.com/playlist?list=x")
+    assert y.call_args.kwargs["extractor_args"]["youtubetab"] == {"lang": ["es"]}
+    ex.side_effect = RuntimeError("ERROR: [youtube] x: El vídeo no está disponible. El usuario lo ha bloqueado en tu país")
+    try:
+        S.load(st, "https://youtu.be/abc")
+        raise SystemExit("FALLO: abrió un vídeo bloqueado")
+    except ValueError as e:
+        assert str(e) == "El canal no ofrece este vídeo en tu país"
+
+    def sin_buscador(url, download):
+        if "search" in url:
+            raise RuntimeError("This channel does not have a search tab")
+        return {"channel_id": ORO, "entries": []}
+    ex.side_effect = sin_buscador
+    try:
+        S.load(st, "yt:nada")
+    except ValueError as e:
+        assert str(e).startswith("Sin resultados"), e
+    ex.side_effect = lambda url, download: {"channel_id": ORO, "entries": [{"id": "1", "title": "Capitán Édward"}, {"id": "2", "title": "Otra"}, {"id": "3", "title": "Edward Dublado"}]} if "playlists" in url else {"channel_id": ORO, "entries": [v("z", "Edward completo"), v("y", "Edward clip", 30)]}
+    r = S.load(st, "yt:EDWARD")
+    assert [e["open"] for e in r][::len(S.YT_CHANNELS)] == ["https://www.youtube.com/playlist?list=1", "https://www.youtube.com/watch?v=z"] and r.search == ("yt:", ""), r
+assert not S.is_yt("https://youtube.com.evil.com/watch?v=1") and not S.is_yt(None) and S.is_yt("https://m.youtube.com/watch?v=1")
+
+# nombres de carpeta y archivo sacados de una web
+import library
+for raw, safe in (("CON", "_CON"), ("nul.txt", "_nul.txt"), ("Con amor", "Con amor"), ("a" * 59 + " . b", "a" * 59), ("..", "x"), ("../../x", "_.._x"), ("C:\\x", "C_x")):
+    assert library._safe(raw) == safe, (raw, library._safe(raw))
+
+# un ffprobe.exe en la carpeta actual no se ejecuta
+import shutil, tempfile
+if sys.platform == "win32":
+    here, d = os.getcwd(), tempfile.mkdtemp()
+    Path(d, "ffprobe.exe").write_bytes(b"MZ")
+    os.chdir(d)
+    found = shutil.which("ffprobe")
+    os.chdir(here)
+    assert not found or Path(found).resolve().parent != Path(d).resolve(), found
 
 print("OK")

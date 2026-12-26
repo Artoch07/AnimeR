@@ -7,7 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-import requests
+import config
+import sources as S
 
 VERSION = "1.2.6"  # lo sube release.bat; es la única copia
 REPO = "Artoch07/AnimeR"
@@ -15,6 +16,7 @@ ASSET = {"win32": "AnimeR-windows.exe", "darwin": "AnimeR-macos.zip"}.get(sys.pl
 PREFIX = f"https://github.com/{REPO}/releases/download/"
 MAX_BYTES = 400 * 2**20
 HEAD = {"User-Agent": f"AnimeR/{VERSION}"}
+HOSTS = ["github.com", "githubusercontent.com"]  # GitHub guarda los archivos en su propio almacén y redirige a él
 FROZEN = getattr(sys, "frozen", False)
 HERE = Path(__file__).resolve().parent
 
@@ -23,11 +25,14 @@ def ver(tag):
     return tuple(int(x) for x in tag.lstrip("v").split("."))
 
 
+def _fetch(url, stream=False):
+    """Solo HTTPS y solo GitHub, también en cada redirección."""
+    return S.fetch({"allowlist": HOSTS, "proxy": config.load_settings()["proxy"]}, url, stream=stream, headers=HEAD)
+
+
 def check():
     """None si ya estás al día; si no, {version, notes, url, sha}. Solo acepta binarios de nuestro repo."""
-    r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers=HEAD, timeout=10)
-    r.raise_for_status()
-    j = r.json()
+    j = _fetch(f"https://api.github.com/repos/{REPO}/releases/latest").json()
     if ver(j["tag_name"]) <= ver(VERSION):
         return None
     urls = {a["name"]: a["browser_download_url"] for a in j.get("assets", [])}
@@ -37,23 +42,18 @@ def check():
     return info
 
 
-def _get(url, dest=None):
-    if not url.startswith(PREFIX):
+def _get(url, dest, prefix=PREFIX):
+    if not url.startswith(prefix):
         raise ValueError("Origen de actualización no permitido")
-    with requests.Session() as s:
-        s.trust_env = False
-        with s.get(url, headers=HEAD, timeout=30, stream=True) as r:
-            r.raise_for_status()
-            h, n = hashlib.sha256(), 0
-            f = open(dest, "wb") if dest else None
-            for chunk in r.iter_content(1 << 20):
-                n += len(chunk)
-                if n > MAX_BYTES:
-                    raise ValueError("Descarga demasiado grande")
-                h.update(chunk)
-                f and f.write(chunk)
-            f and f.close()
-            return h.hexdigest()
+    h, n = hashlib.sha256(), 0
+    with _fetch(url, stream=True) as r, open(dest, "wb") as f:
+        for chunk in r.iter_content(1 << 20):
+            n += len(chunk)
+            if n > MAX_BYTES:
+                raise ValueError("Descarga demasiado grande")
+            h.update(chunk)
+            f.write(chunk)
+    return h.hexdigest()
 
 
 def stage(info):
@@ -65,12 +65,14 @@ def stage(info):
         if out.returncode:
             raise RuntimeError(out.stderr.strip() or "git pull falló")
         return None
-    want = requests.get(info["sha"], headers=HEAD, timeout=15).text.split()[0].lower() if info["sha"].startswith(PREFIX) else ""
+    want = _fetch(info["sha"]).text.split()[0].lower() if info["sha"].startswith(PREFIX) else ""
     dest = Path(sys.executable).with_suffix(".new") if sys.platform == "win32" else Path(tempfile.mkdtemp(prefix="animer-")) / ASSET
-    got = _get(info["url"], dest)
-    if got != want:
+    try:
+        if _get(info["url"], dest) != want:
+            raise ValueError("La suma SHA-256 no coincide: actualización descartada")
+    except BaseException:
         dest.unlink(missing_ok=True)
-        raise ValueError("La suma SHA-256 no coincide: actualización descartada")
+        raise
     return dest
 
 

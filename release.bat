@@ -5,7 +5,7 @@ if "%1"=="" (echo Uso: release.bat X.Y.Z & exit /b 1)
 cd /d "%~dp0"
 "%~dp0.venv\Scripts\python" -c "import re;p='update.py';s=open(p,encoding='utf-8').read();open(p,'w',encoding='utf-8').write(re.sub(r'VERSION = \"[\d.]+\"','VERSION = \"%1\"',s,count=1))" || exit /b 1
 set PY=%~dp0.venv\Scripts\python
-%PY% test_sources.py && %PY% test_proxy.py && %PY% test_update.py && %PY% test_app.py || exit /b 1
+%PY% test_sources.py && %PY% test_proxy.py && %PY% test_update.py && %PY% test_app.py && %PY% test_descargas_yt.py || exit /b 1
 .venv\Scripts\python -m pip install -q pyinstaller pillow || exit /b 1
 .venv\Scripts\python -m PyInstaller --noconfirm AnimeR.spec || exit /b 1
 start /wait "" dist\AnimeR.exe --comprobar || (echo El .exe no pasa la comprobacion: mira %TEMP%\animer-comprobar.log & exit /b 1)

@@ -47,7 +47,7 @@ def connect(px, target, auth=True, method="CONNECT"):
     return s, s.recv(1024).split(b"\r\n")[0].decode()
 
 
-up, allow = [""], ["127.0.0.1", "archive.org"]
+up, allow = [""], ["127.0.0.1", "youtube.com"]
 px = P.FilterProxy(lambda: allow, lambda: up[0])
 eport = serve(echo)
 
@@ -60,13 +60,13 @@ s.sendall(b"hola")
 assert s.recv(10) == b"HOLA"
 # 2. dominio fuera de la allowlist, sin clave, método distinto de CONNECT, sufijo público
 assert connect(px, "evil.com:443")[1].endswith("403 Forbidden")
-assert connect(px, "archive.org:443", auth=False)[1].endswith("407 Proxy Authentication Required")
-assert connect(px, "archive.org:443", method="GET")[1].endswith("405 Method Not Allowed")
-assert connect(px, "archive.org:22")[1].endswith("403 Forbidden")  # puerto no autorizado
+assert connect(px, "youtube.com:443", auth=False)[1].endswith("407 Proxy Authentication Required")
+assert connect(px, "youtube.com:443", method="GET")[1].endswith("405 Method Not Allowed")
+assert connect(px, "youtube.com:22")[1].endswith("403 Forbidden")  # puerto no autorizado
 # 3. DNS rebinding: un nombre permitido que resuelve a una IP privada
 g = socket.getaddrinfo
-socket.getaddrinfo = lambda h, *a, **k: [(2, 1, 6, "", ("10.0.0.5", 443))] if h == "archive.org" else g(h, *a, **k)
-assert connect(px, "archive.org:443")[1].endswith("403 Forbidden")
+socket.getaddrinfo = lambda h, *a, **k: [(2, 1, 6, "", ("10.0.0.5", 443))] if h == "youtube.com" else g(h, *a, **k)
+assert connect(px, "youtube.com:443")[1].endswith("403 Forbidden")
 socket.getaddrinfo = g
 # 4. cabecera enorme -> se cierra sin respuesta de túnel
 s = socket.create_connection(("127.0.0.1", px.port), timeout=5)
@@ -151,5 +151,37 @@ def _check_gateway():
 
 
 _check_gateway()
+
+
+# YouTube frena los archivos enteros: la pasarela pide trozos y VLC recibe uno solo, también si salta a mitad
+def _check_pieces():
+    import urllib.request
+    from unittest.mock import MagicMock, patch
+    import proxy
+    data, asked = b"\0\0\0\x18ftypisom" + bytes(range(256)) * 10, []
+
+    def fetch(st, url, stream=False, headers=None):
+        a, b = map(int, headers["Range"][6:].split("-"))
+        asked.append((a, b))
+        r = MagicMock(status_code=206, headers={"Content-Range": f"bytes {a}-{min(b, len(data) - 1)}/{len(data)}"})
+        r.iter_content.side_effect = lambda n: iter([data[a:b + 1]])
+        return r
+    gw, op = proxy.MediaGateway(lambda: {}), urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with patch("sources.fetch", fetch), patch.object(proxy._Pieces, "SIZE", 1000):
+        url = gw.register("https://rr1.googlevideo.com/videoplayback")
+        assert op.open(url, timeout=5).read() == data and asked == [(0, 999), (1000, 1999), (2000, 2571)], asked
+        r = op.open(urllib.request.Request(url, headers={"Range": "bytes=1500-"}), timeout=5)
+        assert r.status == 206 and r.headers["Content-Range"] == f"bytes 1500-{len(data) - 1}/{len(data)}" and r.read() == data[1500:]
+    gw.close()
+
+
+_check_pieces()
+
+# lo que la app valida con su propia lista (descargar ffmpeg, actualizarse) pasa por el filtro; lo demás de ese dominio, no
+up[0], allow[:] = "", ["youtube.com"]
+px.extra.clear()
+assert connect(px, "127.0.0.1:443")[1].endswith("403 Forbidden")
+px.allow_url(f"https://127.0.0.1:{eport}/x")
+assert connect(px, f"127.0.0.1:{eport}")[1].endswith("200 Connection Established")
 
 print("OK")

@@ -1,7 +1,5 @@
 """Marcadores: árbol de carpetas con series (solo título, enlace y portada) en ~/.zeroweb_player/bookmarks.json.
 Una serie vive en una sola carpeta (la URL es la clave). Nada de episodios."""
-import json
-
 import config
 
 DEFAULT = ("Guardados", "Vistos")
@@ -28,18 +26,14 @@ def _clean(n):
 
 
 def load():
-    try:
-        raw = json.loads((config.DIR / "bookmarks.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = None
-    if not isinstance(raw, dict):  # primera vez (o archivo roto): carpetas por defecto
+    raw = config.read_json(config.DIR / "bookmarks.json", {})
+    if not raw:  # primera vez (o archivo roto): carpetas por defecto
         raw = {"folders": [_node(n) for n in DEFAULT]}
     return _clean({"name": "", "folders": raw.get("folders"), "items": []})
 
 
 def save(root):
-    config.DIR.mkdir(exist_ok=True)
-    (config.DIR / "bookmarks.json").write_text(json.dumps(root, ensure_ascii=False), encoding="utf-8")
+    config.write_json(config.DIR / "bookmarks.json", root)
 
 
 def folder(root, path):

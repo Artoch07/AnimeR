@@ -423,8 +423,8 @@ check("un fallo lo deja pendiente", not w.dl_busy and len(w.failed) == 1 and len
 w.resume_pending(list(w.failed))
 check("continuar lo vuelve a descargar", w.dl_busy and not w.failed and len(lib.load_pending()) == 1)
 w.dl_fail("x")
-lib.save_pending([{"title": "yt", "page": "https://youtube.com/watch?v=x", "qualities": [["a", "u"]], "subs": []}])
-check("tampoco se guarda la dirección de YouTube", lib.load_pending()[0]["qualities"] is None)
+lib.save_pending([{"title": "yt", "page": "https://mp4upload.com/x", "qualities": [["a", "u"]], "subs": []}])
+check("tampoco se guarda la dirección de un reproductor", lib.load_pending()[0]["qualities"] is None)
 lib.save_pending([half])
 part, meta = S.part_files(lib.dest(half))
 part.parent.mkdir(parents=True, exist_ok=True)
@@ -522,6 +522,7 @@ w.hist, w.run = {}, lambda *a, **k: None
 w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Playing, 0.95
 w.eps = [local(1), local(2)]
 w.play(1)
+w.loading = False
 w.tick()
 check("desde el PC no borra lo que no has visto", dropped == [])
 w.set_seen(w.eps[0], True)
@@ -903,6 +904,352 @@ S.site_search = lambda st, site, q: [{"title": "S Specials", "open": "x"}, {"tit
 check("elige la serie que continúa, por nombre exacto", S.next_season(w.st, "S", ep["series_url"]) == ("S 2nd Season", "https://animeav1.com/media/s-2"))
 check("otra serie no vale", S.next_season(w.st, "Otra", ep["series_url"]) is None)
 S.fetch, S.site_search = real
+
+# cambiar de episodio en los créditos: mientras el nuevo carga, VLC sigue en el final del anterior
+w.run, w.go, w.hold, w.st["ephemeral"] = lambda fn, ok, *a, bad=None: bads.append(bad), False, False, False
+eps_x = [{"title": f"Ep {n}", "show": "X", "html": f"https://animeav1.com/media/x/{n}", "qualities": None, "subs": []} for n in range(1, 8)]
+w.hist, w.cur, w.eps = {}, None, eps_x
+w.play(0)
+w.loading = False
+w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Playing, 0.95
+w.step(1)
+w.tick()
+check("el siguiente no se da por visto mientras carga", not w._entry(w.eps[1])["seen"])
+
+# sin conexión al acabar un episodio: se para ahí, no recorre la serie entera
+w.play(0)
+w.loading = False
+w.player.get_state.return_value = vlc.State.Ended
+w.player.stop.side_effect = lambda: setattr(w.player.get_state, "return_value", vlc.State.Stopped)
+for _ in range(5):
+    w.tick()
+    if w.loading:
+        bads[-1]("sin red")
+check("el título es el del episodio que ha fallado", "Ep 2" in w.now.text() and "Ep 2" in w.windowTitle())
+check("sin conexión no se salta episodios", w.i == 1 and w._entry(w.eps[2]) is None)
+w.player.stop.side_effect = None
+
+# el minuto guardado sobrevive a un vídeo que no llega a arrancar, y al cambiar de servidor se sigue en él
+def guardado(ms=600000):
+    w.hist = {"animeav1.com": {"X": {"url": eps_x[2]["html"], "eps": {eps_x[2]["html"]: {"title": "Ep 3", "seen": False, "ms": ms, "len": 1400000}}}}}
+guardado()
+w.play(2, seek=600000)
+w.cur["qualities"] = [("A", "u"), ("B", "v")]
+w.start(w.token, 2, 0, 600000, "C:/no.mp4")
+w.player.get_time.return_value, w.player.get_length.return_value = -1, -1
+for state in (vlc.State.Opening, vlc.State.Error):
+    w.player.get_state.return_value = state
+    w.save_resume()
+    check(f"cerrar en {state} no pierde el minuto", w._entry(w.cur)["ms"] == 600000 and w._entry(w.cur)["len"] == 1400000)
+seeks, real_play, w.play = [], w.play, lambda i, qidx=0, seek=None, failed={}: seeks.append(seek)
+w.pick_quality(1)
+w.pending_seek = 0  # ya estaba sonando y se cae a mitad
+w.pick_quality(0)
+w.play = real_play
+check("cambiar de servidor tras un error sigue en el minuto", seeks == [600000, 600000])
+
+# el minuto se le da a VLC al abrir, y no se pausa hasta que está en él
+w.cur, w.go = None, False
+w.play(2, seek=600000)
+w.cur["qualities"] = [("A", "u")]
+w.inst = MagicMock()
+w.start(w.token, 2, 0, 600000, "C:/no.mp4")
+check("VLC arranca en el minuto", w.inst.media_new_path.return_value.add_option.call_args.args == (":start-time=600.0",))
+w.player.get_state.return_value, w.player.get_position.return_value = vlc.State.Playing, 0.4
+w.player.get_time.return_value = 0
+w.tick()
+check("no se pausa antes de llegar", w.hold and w.pending_seek == 600000)
+w.player.get_time.return_value = 600100
+w.tick()
+check("al llegar se queda en pausa", not w.hold and not w.pending_seek and w.player.set_pause.call_args.args == (1,))
+
+# pulsar un episodio a medias sigue donde pone «Te quedaste en»; uno ya visto empieza de cero
+guardado()
+w.cur, w.loading = None, False
+w.list_click(2)
+check("un clic en la lista sigue en su minuto", w.pending_seek == 600000)
+w._entry(w.eps[2])["seen"], w.cur, w.loading = True, None, False
+w.list_click(2)
+check("un episodio visto empieza de cero", w.pending_seek == 0)
+
+# Espacio en el catálogo tampoco reproduce a escondidas
+w.stage.setCurrentWidget(w.catpage)
+w.loading = False
+w.player.play.reset_mock(); w.player.pause.reset_mock()
+w.player.get_state.return_value = vlc.State.Paused
+w.toggle()
+check("Espacio en el catálogo vuelve al vídeo", w.stage.currentWidget() is w.video and not w.player.play.called and not w.player.pause.called)
+
+# marcar como vistos hasta aquí
+w.hist, w.cur, w.i = {}, None, -1
+w.seen_until(4)
+seen = w.hist["animeav1.com"]["X"]["eps"]
+check("vistos hasta el 5 y se continúa en el 6", len(seen) == 5 and all(e["seen"] for e in seen.values()) and w.resume_at == (5, 0))
+check("y queda guardado", config.load_history() == w.hist)
+w.want, w.want_next = w.hist["animeav1.com"]["X"]["url"], True
+w.loaded(S.Eps(eps_x))
+check("desde la portada abre el 6", w.i == 5)
+
+# guardado seguro: o el archivo entero nuevo, o el de antes
+import json
+import threading
+import bookmarks as bm
+before = config.HISTORY_FILE.read_bytes()
+with mock.patch.object(config.os, "fsync", side_effect=OSError("disco lleno")):
+    try:
+        config.save_history({})
+        check("un guardado fallido se nota", False)
+    except OSError:
+        check("un guardado fallido se nota", True)
+check("si falla a medias queda el anterior, sin restos", config.HISTORY_FILE.read_bytes() == before and not list(config.DIR.glob("*.tmp")))
+tries, real_replace = [], os.replace
+def busy(a, b):
+    tries.append(1)
+    if len(tries) < 3:
+        raise PermissionError("ocupado")
+    real_replace(a, b)
+with mock.patch.object(config.os, "replace", busy):
+    config.save_history({})
+check("si otro programa lo tiene abierto, se reintenta", len(tries) == 3 and config.HISTORY_FILE.read_text(encoding="utf-8") == "{}")
+
+pending = config.DIR / "pending.json"
+marks, index = config.DIR / "bookmarks.json", config.DIR / "downloads.json"
+readers = ((config.SETTINGS_FILE, config.load_settings), (config.RESUME_FILE, config.load_resume), (config.HISTORY_FILE, config.load_history),
+           (marks, bm.load), (index, lib.entries), (pending, lib.load_pending))
+for file, read in readers:
+    for junk in (b"", b"\0" * 50, b'{"a": ', b"7"):  # vacío, ceros (apagón), cortado y de otro tipo
+        for old in config.DIR.glob("*.roto-*"):
+            old.unlink()
+        config.damaged.clear()
+        file.write_bytes(junk)
+        read()
+        kept = list(config.DIR.glob(f"{file.stem}.roto-*.json"))
+        check(f"{file.name} dañado ({junk[:6]}) se conserva aparte", len(kept) == 1 and kept[0].read_bytes() == junk and config.damaged == kept and not file.exists())
+check("sin marcadores salen las carpetas de siempre", [f["name"] for f in bm.load()["folders"]] == list(bm.DEFAULT))
+check("un archivo que falta no es un archivo dañado", len(config.damaged) == 1)
+config.save_settings({**config.DEFAULTS, "check_updates": False})
+w2 = A.Player()
+w2.timer.stop()
+check("al abrir avisa de lo dañado", not w2.err_btn.isHidden() and "pending.roto-" in w2.err_text)
+w2.run = lambda *a, **k: None
+for name in ("history", "bookmarks"):
+    (config.DIR / f"{name}.json").write_bytes(b"{")
+config.load_history(), bm.load()
+w2.st["ephemeral"] = True
+w2.close()
+check("el modo efímero borra la copia dañada del historial, no la de marcadores", [p.name.split(".")[0] for p in config.DIR.glob("*.roto-*")] == ["bookmarks"])
+config.damaged.clear()
+
+config.HISTORY_FILE.write_text("{}", encoding="utf-8")
+with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("ocupado")):
+    try:
+        config.load_history()
+        check("no poder leer no es estar vacío", False)
+    except PermissionError:
+        check("no poder leer no es estar vacío", config.HISTORY_FILE.exists() and not config.damaged)
+
+lib._save({"fijo": {"show": "X", "title": "t", "path": "p", "sha256": "0", "size": 1}})
+bad_reads, stop = [], threading.Event()
+def reader():
+    while not stop.is_set():
+        try:
+            if "fijo" not in lib._load():
+                bad_reads.append("vacío")
+        except Exception as e:
+            bad_reads.append(repr(e))
+def writer(tag):
+    for n in range(40):
+        lib.add({"key": f"{tag}{n}", "title": "t"}, __file__, "0")
+threads = [threading.Thread(target=reader) for _ in range(2)] + [threading.Thread(target=writer, args=(t,)) for t in "ab"]
+for t in threads:
+    t.start()
+for t in threads[2:]:
+    t.join()
+stop.set()
+for t in threads[:2]:
+    t.join()
+check(f"leer y guardar a la vez no pierde descargas {bad_reads[:1]}", not bad_reads and len(lib._load()) == 81)
+
+# lo que no se puede descargar lo dice
+from unittest.mock import patch
+config.save_history({})
+lib._save({})
+w.hist, w.dlq, w.dl_busy, w.failed, w.st["ephemeral"], w.closing = {}, [], False, [], False, False
+w.err_btn.hide()
+w.enqueue({"title": "Sin dirección", "qualities": None, "subs": []})
+check("lo que no se puede descargar lo dice", not w.dl_busy and not w.err_btn.isHidden() and "Sin dirección" in w.err_text)
+w.err_btn.hide()
+lib.save_pending([])
+
+# una búsqueda fallida se queda a la vista hasta la siguiente
+bads.clear()
+w.run = lambda fn, ok, *a, bad=None: bads.append(bad)
+w.url.setText("nada")
+w.load()
+bads[-1]("ValueError: Sin resultados para «nada»")
+check("la búsqueda fallida se ve", not w.notice.isHidden() and w.notice.text() == "Sin resultados para «nada»")
+w.fullscreen()
+check("sin estorbar en pantalla completa", w.notice.isHidden())
+w.fullscreen()
+check("y vuelve al salir", not w.notice.isHidden())
+w.load()
+check("y se quita al buscar otra cosa", w.notice.isHidden())
+
+# marcar como visto no mueve la lista ni pliega la serie en Recientes
+w.show()
+w.eps = [{"title": f"Ep {n}", "show": "Larga", "html": f"https://animeav1.com/media/larga/{n}", "qualities": None, "subs": []} for n in range(1, 61)]
+w.i, w.cur = 0, w.eps[0]
+w.tabs.setCurrentWidget(w.eppanel)
+w.fill_list()
+qt.processEvents()
+bar = w.list.verticalScrollBar()
+bar.setValue(bar.maximum() // 2)
+at = bar.value()
+w.seen_until(40)
+check("la lista se queda donde estaba", at > 0 and bar.value() == at)
+w.eps = [dict(e) for e in w.eps]
+w.i, w.cur = 50, w.eps[50]
+w.fill_list()
+qt.processEvents()
+check("una lista nueva va a su episodio", w.list.viewport().rect().intersects(w.list.visualItemRect(w.list.item(50))))
+w.eps = []
+w.tabs.setCurrentWidget(w.tree)
+w.fill_tree()
+serie = lambda: w.tree.topLevelItem(0).child(0)
+serie().setExpanded(True)
+qt.processEvents()
+bar = w.tree.verticalScrollBar()
+bar.setValue(bar.maximum() // 2)
+at = bar.value()
+serie().child(20).setCheckState(0, Qt.CheckState.Unchecked)
+check("Recientes sigue desplegado y en su sitio", serie().isExpanded() and at > 0 and bar.value() == at)
+
+# borrar vídeos descargados pregunta antes; sin nada seleccionado, no
+vids = []
+for n in (1, 2):
+    p = config.DOWNLOADS / "Borrar" / f"{n}.mp4"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    lib.add({"key": f"borrar{n}", "title": f"Ep {n}", "show": "Borrar"}, p, "0")
+    vids.append(p)
+w.fill_dl()
+asked, answer = [], A.QMessageBox.StandardButton.No
+with patch.object(A.QMessageBox, "question", lambda *a, **k: (asked.append(a[2]), answer)[1]):
+    w.dl_delete()
+    check("sin selección no pregunta", not asked)
+    w.dltree.setCurrentItem(w.dltree.topLevelItem(0))
+    w.dl_delete()
+    check("decir que no conserva los vídeos", len(asked) == 1 and "2 episodios" in asked[0] and all(p.exists() for p in vids) and len(lib.entries()) == 2)
+    answer = A.QMessageBox.StandardButton.Yes
+    w.dl_delete()
+    check("decir que sí los borra", not any(p.exists() for p in vids) and not lib.entries())
+
+# Archive.org ya no está: los ajustes la olvidan y lo descargado se sigue viendo sin conexión
+config.save_settings({**config.DEFAULTS, "allowlist": ["archive.org", "ia800.us.archive.org", "mio.com"], "check_updates": False})
+al = config.load_settings()["allowlist"]
+check("los ajustes olvidan Archive.org y conservan lo tuyo", "mio.com" in al and "youtube.com" in al and not any("archive.org" in d for d in al))
+p = config.DOWNLOADS / "Serie IA" / "1.mp4"
+p.parent.mkdir(parents=True)
+p.write_bytes(b"x")
+lib.add({"ia": "serie-ia/1", "title": "Ep 1", "show": "Serie IA"}, p, lib.sha256(p))
+w.run = lambda fn, ok, *a, bad=None: (calls.append((fn, a)), bads.append(bad))
+calls.clear()
+w.open_local("Serie IA")
+fn, args = next(c for c in calls if c[0] is S.resolve)
+check("lo bajado de Archive.org se abre del disco", fn(*args) == str(p))
+w.fill_home(); w.fill_dl()
+check("y sigue en la portada y en Descargas", any("Serie IA" in w.home.item(n).text() for n in range(w.home.count())) and "Serie IA" in w.dltree.topLevelItem(0).text(0))
+bm_old = {"name": "", "folders": [{"name": "G", "folders": [], "items": [{"title": "Vieja", "url": "https://archive.org/details/x", "cover": ""}]}], "items": []}
+w.bm, w.hist = bm_old, {"archive.org": {"Vieja": {"url": "https://archive.org/details/x", "series": "https://archive.org/details/x", "eps": {"https://archive.org/details/x": {"title": "V", "seen": False}}}}}
+w.fill_bm(); w.fill_tree(); w.fill_home()
+real_run, w.run = w.run, lambda fn, ok, *a, bad=None: A.Job(fn, *a)
+def direct(fn, ok, *a, bad=None):
+    try:
+        ok(fn(*a))
+    except Exception as e:
+        bad and bad(f"{type(e).__name__}: {e}")
+w.run = direct
+w.bm_open(w.bmtree.topLevelItem(0).child(0))
+check("un marcador antiguo dice que esa fuente ya no está", "Archive.org ya no está" in w.notice.text())
+w.show_notice("")
+w.tree_open(w.tree.topLevelItem(0).child(0))
+check("y el historial antiguo también", "Archive.org ya no está" in w.notice.text())
+w.show_notice("")
+w.run = real_run
+
+# YouTube: se ve con su audio y subtítulos, cuenta como visto, abre la serie por el episodio y no se descarga
+V_ = "https://www.youtube.com/watch?v="
+yt = [{"title": f"Serie EP {n}", "show": "Serie YT", "series_url": "https://www.youtube.com/playlist?list=PL1", "html": f"{V_}abc{n}", "cover": "", "qualities": None, "subs": []} for n in (9, 10)]
+w.hist, w.dlq, w.dl_busy, w.st["dl_enabled"] = {}, [], False, True
+w.source, w.i, w.cur = "https://www.youtube.com/playlist?list=PL1", -1, None
+w.loaded(S.Eps(yt))
+check("YouTube no se descarga por adelantado", not w.dlq and not w.dl_busy)
+w.st["dl_enabled"] = False
+w.cur.update(qualities=[("1080p", "https://r.googlevideo.com/v"), ("720p", "https://r.googlevideo.com/w")], audio="https://r.googlevideo.com/a", subs=[("es", "https://www.youtube.com/s")], lang="subtítulos en español", qsel=0)
+media = w.inst.media_new.return_value
+media.reset_mock()
+w.start(w.token, 0, 0, 65000, "https://r.googlevideo.com/v")
+opts = [c.args[0] for c in media.add_option.call_args_list]
+check("VLC recibe el audio y los subtítulos por la pasarela", any(o.startswith(":input-slave=http://127.0.0.1:") for o in opts) and ":start-time=65.0" in opts and media.slaves_add.call_args.args[2].startswith(b"http://127.0.0.1:"))
+check("y se ve en qué idioma está", "subtítulos en español" in w.now.text())
+w.st["pref_q"], w.quality.view = "Subtitulado · X", w.quality.view
+w.pick_quality(1)
+check("la resolución de YouTube no pisa tu servidor preferido", w.st["pref_q"] == "Subtitulado · X" and w.st["pref_yt"] == "720p")
+w.set_seen(yt[0], True)
+w.fill_home()
+check("la portada saca el número del título, no del código del vídeo", w.home.item(0).text() == "Serie YT\nEpisodio 9")
+w.play(1)
+check("los episodios van en orden en Recientes", [w.tree.topLevelItem(0).child(0).child(n).text(0) for n in (0, 1)] == ["Serie EP 9", "Serie EP 10"])
+calls.clear()
+w.tree_open(w.tree.topLevelItem(0).child(0).child(0))
+check("un episodio de Recientes abre su serie por ahí", w.url.text() == "https://www.youtube.com/playlist?list=PL1" and w.want == f"{V_}abc9")
+w.want = None
+w.dl_dialog(0, 1)
+check("Descargar manda el enlace del episodio a «Descargar vídeos»", w.stage.currentWidget() is w.ytdl and w.ytdl.links.toPlainText() == f"{V_}abc9" and not w.dl_busy)
+w.dl_dialog(False)
+w.dl_dialog(1, 1)
+check("otro episodio se suma y uno repetido no", w.ytdl.links.toPlainText().split() == [f"{V_}abc9", f"{V_}abc10"] and w.sec_dl.isChecked())
+w.ytdl.links.clear()
+
+# el aviso de un episodio que falló se va al abrir otro; el de una descarga se queda
+w.eps = [{"title": f"Ep {n}", "show": "X", "html": f"https://animeav1.com/media/x/{n}", "qualities": None, "subs": []} for n in range(1, 8)]
+w.play(0); bads[-1]("ValueError: roto")
+check("el fallo se avisa", not w.err_btn.isHidden())
+w.play(1)
+check("y se quita al abrir otro episodio", w.err_btn.isHidden())
+w.report("Descarga fallida: x", "red", "https://animeav1.com/media/z/1")
+w.play(2)
+check("el de una descarga se queda", not w.err_btn.isHidden())
+
+w.err_btn.hide()
+
+# títulos largos: enteros en la lista, sin barra horizontal
+long_title = "Un título larguísimo de esos que ocupan bastante más que el ancho del panel lateral y antes se cortaban por la mitad"
+w.eps = [{"title": long_title, "qualities": None, "subs": [], "open": "https://x.com/1"}, {"title": "Corto", "qualities": None, "subs": [], "open": "https://x.com/2"}]
+w.i, w.cur = -1, None
+w.tabs.setCurrentWidget(w.eppanel)
+w.fill_list()
+qt.processEvents()
+big, small = (w.list.visualItemRect(w.list.item(n)) for n in (0, 1))
+check("un título largo ocupa varias líneas", big.height() > small.height() and not w.list.horizontalScrollBar().isVisible())
+
+# imágenes de la web: solo fotos. Un SVG podría leer archivos del PC
+from PyQt6.QtCore import QBuffer, QIODevice
+from PyQt6.QtGui import QPixmap
+pic = QPixmap(8, 8); pic.fill(Qt.GlobalColor.red)
+buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); pic.save(buf, "PNG")
+svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>'
+w.st["allowlist"] = [*w.st["allowlist"], "img.com"]
+for name, data, ok in (("foto", bytes(buf.data()), True), ("svg", svg, False)):
+    w.img_queue.clear()
+    w.next_cover, keep_next = (lambda: None), w.next_cover
+    w.load_cover(f"https://img.com/{name}")
+    w.img_queue[-1][1](data)
+    w.next_cover = keep_next
+    check(f"portada {name}: {'se ve' if ok else 'se rechaza'}", w.covers[f"https://img.com/{name}"].isNull() is not ok)
+w.bm = {"name": "", "folders": [], "items": [{"title": "x", "url": 'https://x.com/<img src="//srv/x">', "cover": ""}]}
+w.fill_bm()
+check("la dirección de un marcador no se interpreta como HTML", "<img" not in w.bmtree.topLevelItem(0).toolTip(0))
 
 assert not failed, failed
 print("OK")

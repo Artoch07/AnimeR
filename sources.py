@@ -1,6 +1,6 @@
-"""Extracción de metadatos (sin HTML/JS): API JSON de Archive.org y yt-dlp (solo metadatos).
+"""Extracción de metadatos (sin HTML/JS): páginas leídas como texto y yt-dlp (solo metadatos).
 
-Un episodio es un dict: {title, qualities: [(etiqueta, url)] | None, subs: [(lang, url)], ia: id | None, page: url | None}
+Un episodio es un dict: {title, qualities: [(etiqueta, url)] | None, subs: [(lang, url)], html: página del episodio | page: embed}
 `qualities=None` significa "aún sin resolver" (se resuelve al reproducir).
 """
 import base64
@@ -15,11 +15,13 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 
@@ -29,8 +31,10 @@ import library
 UA = "AnimeR/1.0"
 PROXY = None  # FilterProxy local (lo crea la app): si existe, TODO el tráfico de red pasa por él
 EMBED_HOSTS = ("mp4upload.com",)  # reproductores incrustados que yt-dlp sabe resolver
-VIDEO_FMT = {"MPEG4", "h.264", "h.264 IA", "512Kb MPEG4", "Ogg Video", "WebM", "Matroska"}
-SUB_FMT = {"SubRip", "WebVTT"}
+# Canales oficiales que se pueden ver desde España, comprobado el 25-12-2026 (Muse Asia y Ani-One solo emiten para Asia)
+YT_CHANNELS = {"UCsj_CYajUSQ2ca8bYCMan9g": "It's Anime (REMOW)", "UCNRxWnRbaspGUlVQYvHf8gQ": "Yu-Gi-Oh! Español Oficial", "UCQNS2WJVOY7fkv2hDJtaw2Q": "TMS Anime Latino"}
+RETIRED = "Archive.org ya no está en AnimeR. Lo que descargaste de ahí sigue en «Descargas»."
+os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"  # Windows buscaría ffmpeg y ffprobe primero en la carpeta actual: valdría un .exe ajeno
 # extensión permitida -> (offset, firma) que debe tener el archivo descargado
 MAX_SECONDS = 4 * 3600   # tiempo máximo por descarga
 FFORMAT = {".mp4": "mov", ".m4v": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi", ".ogv": "ogg"}
@@ -70,6 +74,8 @@ def check_url(url, allow):
     allow = [d for d in allow if valid_domain(d)]
     u = urlparse(url)
     h = (u.hostname or "").lower()
+    if h == "archive.org" or h.endswith(".archive.org"):  # un marcador, un pendiente o una dirección de cuando era una fuente
+        raise Blocked(RETIRED)
     if u.scheme != "https" or not any(h == d or h.endswith("." + d) for d in allow):
         raise Blocked(f"URL bloqueada por la allowlist/HTTPS: {url[:80]}")
 
@@ -121,34 +127,6 @@ def natural_key(s):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 
-# ---------------- Archive.org ----------------
-def ia_search(st, query, rows=100):
-    r = fetch(st, "https://archive.org/advancedsearch.php", params={
-        "q": query, "fl[]": ["identifier", "title"], "rows": rows, "output": "json"})
-    docs = r.json()["response"]["docs"]
-    eps = [{"title": d.get("title") or d["identifier"], "qualities": None, "subs": [], "ia": d["identifier"]} for d in docs]
-    return sorted(eps, key=lambda e: natural_key(e["title"]))
-
-
-def ia_files(st, ident):
-    """Agrupa los archivos de un item por nombre base: cada grupo = un episodio con varias calidades."""
-    m = fetch(st, f"https://archive.org/metadata/{quote(ident)}").json()
-    mediatype = m.get("metadata", {}).get("mediatype")
-    groups = {}
-    for f in m.get("files", []):
-        base = os.path.splitext(f["name"])[0]
-        g = groups.setdefault(base, {"q": [], "s": [], "t": f.get("title")})
-        url = f"https://archive.org/download/{quote(ident)}/{quote(f['name'])}"
-        if f.get("format") in VIDEO_FMT:
-            size = f"{int(f['size']) // 1048576} MB" if f.get("size", "").isdigit() else ""
-            g["q"].append((f"{f['format']} {size}".strip(), url))
-        elif f.get("format") in SUB_FMT:
-            g["s"].append((base, url))
-    eps = [{"title": g["t"] or b, "qualities": g["q"], "subs": g["s"], "ia": None}
-           for b, g in groups.items() if g["q"]]
-    return mediatype, sorted(eps, key=lambda e: natural_key(e["title"]))
-
-
 # ---------------- yt-dlp (solo metadatos) ----------------
 def _ydl(st, **extra):
     from yt_dlp import YoutubeDL  # import perezoso: los tests no lo necesitan
@@ -171,15 +149,148 @@ def _yt_fill(st, ep, info):
     ep["subs"] = [s for s in ep["subs"] if s[1]]
 
 
+# ---------------- YouTube: solo canales oficiales. Aquí solo se ve; bajarlos es cosa de descargas_yt.py ----------------
+def is_yt(url):
+    h = urlparse(url or "").hostname or ""
+    return h == "youtu.be" or h == "youtube.com" or h.endswith(".youtube.com")
+
+
+def _yt(st, url, flat=True):
+    """Ni cuentas, ni cookies, ni rodeos: lo que el canal no ofrece en este país no se ve."""
+    with _ydl(st, geo_bypass=False, extract_flat="in_playlist" if flat else False,
+              # títulos en español solo en los listados: con lang=es YouTube niega algunos vídeos sueltos que sin él sí da
+              extractor_args={"youtubetab": {"lang": ["es"]}, "youtube": {"lang": ["es"]}} if flat else {}) as y:
+        try:
+            info = y.extract_info(url, download=False)
+        except Exception as e:
+            if re.search("available in your country|en tu país", str(e)):  # responde en el idioma pedido, o en inglés
+                raise ValueError("El canal no ofrece este vídeo en tu país") from None
+            raise ValueError("YouTube no lo entrega: " + re.sub(r"\x1b\[[\d;]*m|^ERROR: |\[[\w:]+\] ", "", str(e))[:200]) from None
+    if info is None:
+        raise ValueError("YouTube no ha devuelto nada")
+    if info.get("channel_id") not in YT_CHANNELS:
+        raise Blocked("En YouTube solo se abren los canales oficiales de anime: " + ", ".join(YT_CHANNELS.values()))
+    return info
+
+
+def _yt_cover(e):
+    """Miniatura del vídeo (o del primero de la lista), sin bandas negras ni parámetros que caducan."""
+    return next((t["url"].rsplit("/", 1)[0] + "/mqdefault.jpg" for t in e.get("thumbnails") or [] if t["url"].startswith("https://i.ytimg.com/vi/")), "")
+
+
+def _plain(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s.casefold()) if not unicodedata.combining(c))
+
+
+def yt_search(st, query):
+    """Las listas (series) de los canales oficiales cuyo título contiene lo escrito y, después, vídeos sueltos. Sin texto, todas las listas."""
+    words, lists, videos, errors = _plain(query).split(), [], [], []
+
+    def ask(cid, path):
+        try:
+            return list(_yt(st, f"https://www.youtube.com/channel/{cid}/{path}").get("entries") or [])
+        except Exception as e:
+            if path == "playlists":  # sin buscador en ese canal quedan sus listas
+                errors.append(e)
+            return []
+    with ThreadPoolExecutor(6) as ex:
+        found = [(ex.submit(ask, c, "playlists"), ex.submit(ask, c, f"search?query={quote(query)}") if words else None) for c in YT_CHANNELS]
+    hit = lambda e: e and all(w in _plain(e.get("title") or "") for w in words)
+    item = lambda e, url: {"title": e["title"], "qualities": None, "subs": [], "open": url, "cover": _yt_cover(e)}
+    for a, b in found:
+        lists += [item(e, f"https://www.youtube.com/playlist?list={e['id']}") for e in a.result() if hit(e) and not re.search(r"portugu|dublado|\bopenings?\b|trailer|\btalks\b", _plain(e["title"]))]
+        videos += [item(e, f"https://www.youtube.com/watch?v={e['id']}") for e in (b.result() if b else []) if hit(e) and (e.get("duration") or 0) >= YT_MIN]
+    if not lists + videos:
+        raise errors[0] if len(errors) == len(YT_CHANNELS) else ValueError(f"Sin resultados en los canales oficiales de YouTube para «{query}»")
+    res = Eps(lists + videos[:20])
+    res.search = ("yt:", "")
+    return res
+
+
+YT_MIN = 150  # segundos: por debajo son avances y clips
+_EP = re.compile(r"(?:\bS\d+\s*:?\s*E|\bepisod[eio]+|\bEP|\bE|\bcap[ií]tulo|\b\d{1,2}x)[\s.:#]*(\d{1,4})\b", re.I)
+
+
+def ep_number(title):
+    return int(m[1]) if (m := _EP.search(title)) else None
+
+
+def _yt_eps(entries, info, url):
+    """Episodios en orden. Si cada vídeo tiene su número, manda el número; si se repiten (varias temporadas), el orden del canal, del primero al último."""
+    base = {"show": info.get("title") or "YouTube", "series_url": url, "qualities": None, "subs": []}
+    vids = [e for e in entries if e and (e.get("duration") or 0) >= YT_MIN]  # los privados y borrados no tienen duración
+    eps = [(ep_number(e["title"]),
+            {**base, "title": e["title"], "html": f"https://www.youtube.com/watch?v={e['id']}", "cover": _yt_cover(e)}) for e in vids]
+    nums = [n for n, _ in eps if n is not None]
+    if nums and len(set(nums)) == len(nums):
+        return [e for _, e in sorted((x for x in eps if x[0] is not None), key=lambda x: x[0])] + [e for n, e in eps if n is None]
+    if sum(a > b for a, b in zip(nums, nums[1:])) > len(nums) / 2:
+        eps.reverse()
+    return [e for _, e in eps]
+
+
 def yt_load(st, url):
-    with _ydl(st, extract_flat="in_playlist") as y:
-        info = y.extract_info(url, download=False)
-    if "entries" not in info:
-        ep = {"title": info.get("title") or url, "qualities": None, "subs": [], "page": url}
-        _yt_fill(st, ep, info)
-        return [ep]
-    return [{"title": e.get("title") or e.get("id"), "qualities": None, "subs": [], "page": e.get("url") or e.get("webpage_url")}
-            for e in info["entries"] if e]
+    """Una lista de un canal oficial = una serie; un vídeo suelto = una serie de un episodio."""
+    u = urlparse(url)
+    q = parse_qs(u.query)
+    vid = u.path.strip("/") if u.hostname == "youtu.be" else q.get("v", [""])[0]
+    if q.get("list"):
+        url = f"https://www.youtube.com/playlist?list={quote(q['list'][0])}"
+    elif vid:
+        url = f"https://www.youtube.com/watch?v={quote(vid)}"
+    else:
+        return yt_search(st, "")
+    info = _yt(st, url)
+    eps = Eps(_yt_eps(info["entries"] if "entries" in info else [info], info, url))
+    if not eps:
+        raise ValueError("Esa lista de YouTube no tiene episodios completos")
+    if "entries" in info:  # antes de abrirla: si el canal no la da en este país, mejor decirlo ya
+        try:
+            _yt(st, eps[0]["html"], flat=False)
+        except ValueError:
+            if len(eps) == 1:
+                raise
+            _yt(st, eps[-1]["html"], flat=False)
+    return eps
+
+
+def _yt_play(st, ep):
+    """A ratos YouTube da direcciones que luego no sirve (403) y VLC pondría el vídeo mudo: se comprueba antes, con la misma petición que hará él."""
+    for _ in range(4):
+        _yt_formats(st, ep)
+        if not ep["audio"]:
+            return
+        try:
+            fetch(st, ep["audio"], stream=True, headers={"Range": "bytes=0-10485759"}).close()
+            return
+        except requests.HTTPError:
+            pass  # otra dirección; con tope, para no insistir sin fin
+    raise ValueError("YouTube no deja reproducir este vídeo ahora mismo. Prueba dentro de un rato o míralo en youtube.com")
+
+
+def _yt_formats(st, ep):
+    """Rellena vídeo (uno por resolución), audio y subtítulos: YouTube los manda por separado y VLC los junta."""
+    info = _yt(st, ep["html"], flat=False)
+    fm = [f for f in info.get("formats") or [] if f.get("protocol") == "https" and f.get("url")]
+    best = {}
+    for f in fm:
+        h = f.get("height") or 0
+        if f.get("vcodec") != "none" and 0 < h <= 1080 and f.get("ext") == "mp4":  # H.264 antes que AV1: lo descodifica cualquier PC
+            k = (f["vcodec"].startswith("avc1"), f.get("tbr") or 0)
+            if h not in best or k > best[h][0]:
+                best[h] = (k, f["url"])
+    subs = {k: next((x["url"] for x in v if x.get("ext") == "vtt"), None) for k, v in (info.get("subtitles") or {}).items()}
+    sub = next((k for k in ("es-ES", "es", "es-419", "es-MX", *subs) if k.startswith("es") and subs.get(k)), None)
+    sounds = [f for f in fm if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    spanish = any((f.get("language") or "").startswith("es") for f in sounds)
+    # con subtítulos en español, la voz original; sin ellos, el doblaje español si lo hay
+    sounds.sort(key=lambda f: (not sub and (f.get("language") or "").startswith("es"), f.get("language_preference") or -1, f.get("ext") == "m4a", "drc" not in f["format_id"], f.get("abr") or 0))
+    ep["qualities"] = [(f"{h}p", best[h][1]) for h in sorted(best, reverse=True)]
+    ep["audio"] = sounds[-1]["url"] if sounds else None
+    if not sub and not spanish and subs.get("en"):
+        sub = "en"
+    ep["subs"] = [(sub, subs[sub])] if sub else []
+    ep["lang"] = "subtítulos en español" if sub and sub != "en" else "audio en español" if spanish else "subtítulos en inglés" if sub else ""
 
 
 # ---------------- Páginas HTML propias (solo se leen las URLs de <video>/<source> y enlaces) ----------------
@@ -382,6 +493,8 @@ def catalog(st, page=1, search="", genre="", order=""):
 
 def search(st, action, field, query):
     """Busca lo escrito y, además, los otros nombres de la serie (español/inglés/romaji); une los resultados sin repetir."""
+    if action == "yt:":
+        return yt_search(st, query)
     res = Eps()
     err = None
     for i, q in enumerate([query, *alt_titles(st, query)]):
@@ -702,42 +815,37 @@ def site_search(st, site, query):
     check_url(site, st["allowlist"])
     p = _parse(st, site)
     if not p.search:
-        raise ValueError("Esa web no tiene buscador; pega una URL o escribe «ia:nombre» para Archive.org")
+        raise ValueError("Esa web no tiene buscador; pega la dirección de una serie")
     return search(st, *p.search, query)
 
 
 def load(st, text):
-    """URL de colección/lista -> episodios; texto libre -> búsqueda en Archive.org."""
+    """URL de una serie -> episodios; texto libre -> búsqueda en la última web, o en YouTube con «yt:»."""
     text = text.strip()
-    if not text.startswith("http") and st.get("search_site") and not text.lower().startswith("ia:"):
-        return site_search(st, st["search_site"], text)  # como ani-cli: escribir un nombre busca en tu web habitual
-    text = text[3:].strip() if text.lower().startswith("ia:") else text
-    if not text.startswith("http"):
-        safe = re.sub(r'[\\"()]', " ", text)
-        return ia_search(st, f'title:({safe}) AND mediatype:(movies)')
+    if text.lower().startswith("yt:"):
+        return yt_search(st, text[3:].strip())
+    if text.lower().startswith("ia:"):
+        raise Blocked(RETIRED)
+    if not text.startswith("http"):  # como ani-cli: escribir un nombre busca en tu web habitual
+        return site_search(st, st.get("search_site") or config.DEFAULTS["search_site"], text)
     check_url(text, st["allowlist"])
     u = urlparse(text)
-    if (u.hostname or "").endswith("archive.org"):
-        m = re.match(r"/(?:details|download)/([^/]+)", u.path)
-        if not m:
-            raise ValueError("URL de Archive.org no reconocida (usa /details/<id>)")
-        ident = m.group(1)
-        mediatype, eps = ia_files(st, ident)
-        return ia_search(st, f"collection:({ident}) AND mediatype:(movies)") if mediatype == "collection" else eps
-    if (u.hostname or "").endswith(("youtube.com", "youtu.be", *EMBED_HOSTS)):  # embeds de reproductores: yt-dlp los resuelve
+    if is_yt(text):
         return yt_load(st, text)
+    if (u.hostname or "").endswith(EMBED_HOSTS):  # embeds de reproductores: yt-dlp los resuelve al reproducir
+        return [{"title": text, "qualities": None, "subs": [], "page": text}]
     return html_load(st, text)
 
 
 def prepare(st, ep, qidx=0, pref=None):
     """Resuelve el episodio (si hace falta) y devuelve la URL final validada del flujo."""
-    if ep["qualities"] is None:
+    if is_yt(ep.get("html")):  # siempre de nuevo: sus direcciones caducan
+        _yt_play(st, ep)
+    elif ep["qualities"] is None:
         if ep.get("html"):
             _html_fill(ep, _parse(st, ep["html"]), ep["html"])
-        elif ep.get("ia"):
-            ep["qualities"], ep["subs"] = [], []
-            for e in ia_files(st, ep["ia"])[1][:1]:
-                ep["qualities"], ep["subs"] = e["qualities"], e["subs"]
+        elif not ep.get("page"):  # pendiente antiguo de Archive.org
+            raise Blocked(RETIRED)
         else:
             check_url(ep["page"], st["allowlist"])
             with _ydl(st) as y:
@@ -763,7 +871,7 @@ def prepare(st, ep, qidx=0, pref=None):
     elif ep.get("dl"):
         return download(st, url)
     else:
-        redirects = ep.get("html") or (urlparse(url).hostname or "").endswith("archive.org")
+        redirects = ep.get("html") and not is_yt(ep["html"])
     if redirects:  # resolver redirecciones revalidando allowlist y DNS: VLC solo recibe la URL final ya validada
         with fetch(st, url, stream=True, referer=ep.get("referer")) as r:
             url = r.url
@@ -964,6 +1072,8 @@ def _fallback(st, ep, dest, stop, on_bytes, errors):
 
 def save(st, ep, qidx=0, stop=None, on_bytes=None):
     """Descarga el episodio a la biblioteca; devuelve (ruta, sha256)."""
+    if is_yt(ep.get("html") or ep.get("page")):
+        raise Blocked("Los vídeos de YouTube se bajan desde «Descargar vídeos»")
     need_ffprobe()  # fuera del try: ningún otro servidor lo arregla
     dest = library.dest(ep)
     qidx = None

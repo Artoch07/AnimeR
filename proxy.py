@@ -9,6 +9,7 @@ import base64
 import collections
 import hmac
 import ipaddress
+import re
 import secrets
 import select
 import socket
@@ -112,9 +113,11 @@ class FilterProxy:
     def _check(self, host, port):
         """Valida host/puerto y devuelve la IP ya comprobada (None si el proxy externo resuelve)."""
         allow = self.allow()
-        S.check_url(f"https://{host}/", allow)
         with self.lock:
-            if port != 443 and (host, port) not in self.extra:
+            known = (host, port) in self.extra  # la app ya la validó con su propia lista (la descarga de ffmpeg y el actualizador llevan la suya)
+        if not known:
+            S.check_url(f"https://{host}/", allow)
+            if port != 443:
                 raise S.Blocked(f"puerto {port} no autorizado para {host}")
         try:
             return str(ipaddress.ip_address(host))  # IP literal: la allowlist la autoriza a propósito (red local)
@@ -179,6 +182,47 @@ def _is_media(head, sub):
     return any(head[off:off + len(sig)] == sig for off, sig in S.MAGIC.values())
 
 
+class _Pieces:
+    """YouTube frena las peticiones de un archivo entero: se le pide por trozos seguidos y VLC lo recibe como uno solo."""
+    SIZE = 10 << 20
+
+    def __init__(self, st, url, rng):
+        m = re.fullmatch(r"bytes=(\d+)-(\d*)", (rng or "bytes=0-").replace(" ", ""))
+        if not m:
+            raise S.Blocked("Rango no reconocido")
+        self.st, self.url, self.at = st, url, int(m[1])
+        self.r = self._get(int(m[2]) if m[2] else None)
+        total = int(self.r.headers["Content-Range"].rsplit("/", 1)[1])
+        self.end = min(int(m[2]), total - 1) if m[2] else total - 1
+        self.status_code = 206 if rng else 200
+        self.headers = {"Content-Length": str(self.end - self.at + 1), "Accept-Ranges": "bytes", **({"Content-Range": f"bytes {self.at}-{self.end}/{total}"} if rng else {})}
+
+    def _get(self, end):
+        last = self.at + self.SIZE - 1
+        r = S.fetch(self.st, self.url, stream=True, headers={"Range": f"bytes={self.at}-{last if end is None else min(last, end)}"})
+        if r.status_code != 206:
+            r.close()
+            raise S.Blocked("El servidor no admite trozos")
+        return r
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.r.close()
+
+    def iter_content(self, n):
+        while True:
+            start = self.at
+            for chunk in self.r.iter_content(n):
+                self.at += len(chunk)
+                yield chunk
+            self.r.close()
+            if self.at > self.end or self.at == start:  # entero, o un trozo vacío: no insistir sin fin
+                return
+            self.r = self._get(self.end)
+
+
 class MediaGateway:
     """VLC solo habla HTTP en claro con 127.0.0.1: este servidor pide el vídeo/subtítulo por él (con S.fetch: allowlist,
     DNS, Referer, redirecciones revalidadas y Range para poder saltar) y se lo reenvía. VLC nunca abre una conexión a
@@ -207,7 +251,10 @@ class MediaGateway:
                     return self.fail(404)
                 rng = self.headers.get("Range")
                 try:
-                    r = S.fetch(gw.st_fn(), route[0], stream=True, referer=route[1], headers={"Range": rng} if rng else None)
+                    if (urlparse(route[0]).hostname or "").endswith(".googlevideo.com"):
+                        r = _Pieces(gw.st_fn(), route[0], rng)
+                    else:
+                        r = S.fetch(gw.st_fn(), route[0], stream=True, referer=route[1], headers={"Range": rng} if rng else None)
                 except Exception:  # Blocked, HTTPError (p. ej. 416), red…
                     return self.fail(502)
                 with r:
@@ -235,7 +282,7 @@ class MediaGateway:
                             self.wfile.write(head)
                             for chunk in chunks:
                                 self.wfile.write(chunk)
-                        except OSError:  # VLC cerró (saltó a otra posición)
+                        except (OSError, S.Blocked):  # VLC cerró (saltó a otra posición) o se cortó: volverá a pedir desde ahí
                             pass
                 self.close_connection = True
 
