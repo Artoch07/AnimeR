@@ -147,6 +147,14 @@ def _check_gateway():
                 assert e.code == 502, e.code
                 got = None
         assert got == want, (body[:30], sub, got)
+    end = proxy.S.requests.HTTPError(response=MagicMock(status_code=416, headers={"Content-Range": "bytes */9"}))
+    for error, code in ((end, 416), (OSError(), 502)):  # un 502 al mirar el final del archivo cortaba el vídeo al reanudar
+        with patch("sources.fetch", side_effect=error):
+            try:
+                op.open(gw.register("https://x.test/v"), timeout=5)
+                raise SystemExit("FALLO")
+            except urllib.error.HTTPError as e:
+                assert e.code == code and (code != 416 or e.headers["Content-Range"] == "bytes */9"), e.code
     gw.close()
 
 

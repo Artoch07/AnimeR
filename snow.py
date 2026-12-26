@@ -47,8 +47,9 @@ class Snow(QWidget):
     KINDS = ((5, 22, .35, False, 45), (8, 36, .55, False, 30), (12, 52, .75, False, 12), (15, 44, .6, True, 9), (22, 58, .7, True, 4))
     STEP, TOP = 12, 22  # ancho de cada columna de nieve cuajada y su altura máxima
 
-    def __init__(self, parent, active):
+    def __init__(self, parent, active, solid):
         super().__init__(parent)
+        self.solid = solid  # función: región donde no se pinta (textos, tarjetas y botones)
         self.active = active  # función: ¿toca nevar ahora?
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setWindowFlag(Qt.WindowType.WindowTransparentForInput)  # con VLC es una ventana nativa de Windows, que ignora el atributo anterior
@@ -119,6 +120,7 @@ class Snow(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
+        p.setClipRegion(QRegion(self.rect()) - self.solid())
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         for x, y, k, phase, turn in self.flakes:
             size, _, alpha, crystal, _ = self.KINDS[k]

@@ -319,6 +319,7 @@ blob = 'x embeds:{SUB:[{server:"Voe",url:"https://voe.sx/e/a"},{server:"HLS",url
 assert S._embeds_blob(blob) == [("Doblado · MP4Upload", "https://www.mp4upload.com/embed-b.html")]  # Voe: yt-dlp no lo resuelve
 assert S._embeds_blob(blob.replace("embed-b", "embed-undef")) == [] and S._embed("https://www.mp4upload.com/undef") is None
 assert [e["title"] for e in S._media_eps('href="/media/x/2" href="/media/x/10" href="/media/x/2"', "https://h.com/media/x")] == ["Episodio 2", "Episodio 10"]
+assert [e["html"][-2:] for e in S._media_eps('href="/media/x/2" episodes:[{id:9,number:1},{id:8,number:2},{id:7,number:2.5},{id:6,number:51}],relations:[{number:99}]', "https://h.com/media/x")] == ["/1", "/2", "51"], "más de 50 episodios"
 # Saltar intro: opening elegido por duración del vídeo, id de MAL anclado a la serie, portada y nombre sin «Episodio N»
 data = {"results": [{"interval": {"startTime": 58.7, "endTime": 148.7}, "episodeLength": 1470},
                     {"interval": {"startTime": 3.2, "endTime": 93.2}, "episodeLength": 1559.9}, {"interval": None}]}
@@ -434,6 +435,48 @@ with mock.patch.object(S, "_ydl") as y, mock.patch.object(S, "fetch") as fetch_:
     ex.side_effect = lambda url, download: {"channel_id": ORO, "entries": [{"id": "1", "title": "Capitán Édward"}, {"id": "2", "title": "Otra"}, {"id": "3", "title": "Edward Dublado"}]} if "playlists" in url else {"channel_id": ORO, "entries": [v("z", "Edward completo"), v("y", "Edward clip", 30)]}
     r = S.load(st, "yt:EDWARD")
     assert [e["open"] for e in r][::len(S.YT_CHANNELS)] == ["https://www.youtube.com/playlist?list=1", "https://www.youtube.com/watch?v=z"] and r.search == ("yt:", ""), r
+# lo último de los canales: serie y episodio del título, sin avances ni portugués; un canal caído no tumba a los demás
+for t, want in (("TOUGEN ANKI: Nikko (S2) EP 12 | MULTI-SUB [#ItsAnime]", ("TOUGEN ANKI: Nikko (S2)", "Episodio 12")), ("【BINGE WATCH】KILL BLUE | FULL EPISODES MARATHON | SUB", ("KILL BLUE", "Completo")),
+                ("Yu-Gi-Oh! GX 3x51 (El Regreso) LAS dub", ("Yu-Gi-Oh! GX", "Episodio 51")), ("Super Agente COBRA | Capítulo 02 - El Zygoba", ("Super Agente COBRA", "Episodio 2")), ("Especial", ("Especial", ""))):
+    assert S._yt_name(t) == want, (t, S._yt_name(t))
+c1, c2, c3 = S.YT_CHANNELS
+
+
+def canal(st, url, **k):
+    if c2 in url:
+        raise ValueError("YouTube está limitando las peticiones")
+    vids = [v("n", "X EP 3"), v("t", "X | Tráiler oficial"), v("b", "X EP 2 Dub BR"), v("s", "X EP 9", 40), v("o", "X EP 1")] if c1 in url else []
+    return {"entries": [{**e, "timestamp": 1_700_000_000} for e in vids]}
+
+
+rss = "<entry><yt:videoId>n</yt:videoId><title>a</title><published>2023-11-01T00:00:00+00:00</published></entry>"
+with mock.patch.object(S, "_yt", canal), mock.patch.object(S, "_text", return_value=rss):
+    good, bad = S.yt_latest({})
+assert [e["url"][-1] for e in good[c1]] == ["n", "o"] and good[c3] == [] and list(bad) == [c2], (good, bad)
+assert good[c1][0]["ts"] == 1698796800 and good[c1][1]["ts"] == 1698796800, "el día exacto, del RSS; y uno más viejo nunca queda por delante"
+with mock.patch.object(S, "_yt", canal), mock.patch.object(S, "_text", side_effect=OSError):
+    assert S.yt_latest({})[0][c1][0]["ts"] == 1_700_000_000, "sin RSS vale la fecha aproximada"
+with mock.patch.object(S, "_ydl") as y:
+    y.return_value.__enter__.return_value.extract_info.side_effect = RuntimeError("ERROR: HTTP Error 429: Too Many Requests")
+    try:
+        S._yt({}, "https://www.youtube.com/channel/x/videos")
+        raise SystemExit("FALLO")
+    except ValueError as e:
+        assert "limitando" in str(e)
+
+# ficha: los datos de la serie, no los de las relacionadas; y lo que falta no se inventa
+page = ('data:{media:{id:1,title:"S",genres:[{id:1,name:"Acción",slug:"accion"},{id:2,name:"Drama",slug:"drama"}],synopsis:"Dice \\"score:1\\" y ya",poster:null,status:2,runtime:null,'
+        'startDate:"2023-09-29",score:9.24,votes:9,slug:"s",malId:1,relations:[{startDate:"1999-01-01",score:1,status:0,slug:"otra"}]')
+assert S._sheet(page, "https://animeav1.com/media/s") == {"synopsis": 'Dice "score:1" y ya', "genres": ["Acción", "Drama"], "year": "2023", "score": 9.24, "status": "En emisión"}, S._sheet(page, "https://animeav1.com/media/s")
+assert S._sheet('data:{media:{id:1,genres:[],synopsis:null,status:7,startDate:null,score:null,slug:"s"', "https://animeav1.com/media/s") == {"genres": [], "score": 0, "status": ""}
+assert S._sheet("otra web", "https://animeav1.com/media/s") == {} == S._sheet(page, "https://x.com/anime/s")
+media = lambda **k: {"synonyms": ["Tougen Anki Season 2"], "title": {"romaji": "R", "english": None}, "startDate": {"year": 2026}, "genres": ["Action"], "averageScore": 72, "status": "FINISHED",
+                     "description": "Uno &amp; dos.<br><br>\n<i>Tres</i> (Source: X)", "coverImage": {"extraLarge": "https://s4.anilist.co/x.png"}, **k}
+with mock.patch.object(S, "fetch") as f:
+    f.return_value.json.return_value = {"data": {"Page": {"media": [media()]}}}
+    i = S.anilist_info({}, "TOUGEN ANKI | 2026 • Season 2 (Nikko) • 12 Episodes")
+    assert i["synopsis"].startswith("Uno & dos.") and "<" not in i["synopsis"] and "Source" not in i["synopsis"] and i["genres"] == ["Acción"] and i["score"] == 7.2 and i["status"] == "Finalizado", i
+    assert S.anilist_info({}, "TOUGEN ANKI | 2025 • Season 1") == {} == S.anilist_info({}, "TOUGEN ANKI | 2025 • Season 2"), "otra temporada u otro año no valen"
 assert not S.is_yt("https://youtube.com.evil.com/watch?v=1") and not S.is_yt(None) and S.is_yt("https://m.youtube.com/watch?v=1")
 
 # nombres de carpeta y archivo sacados de una web

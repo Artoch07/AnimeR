@@ -1,4 +1,5 @@
 """Regresiones de la ventana (sin red ni VLC real). Usa un HOME temporal: no toca ajustes, historial ni descargas reales."""
+import json
 import os
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 import app as A
+import bookmarks as bm_mod
 import config
 import library as lib
 import sources as S
@@ -499,10 +501,223 @@ w.reload_catalog()
 old(([card(9)], 1))
 check("una respuesta vieja del catálogo se descarta", w.cat.count() == 0 and asked[-1][2][2] == "x")
 asked[-1][1](([card(4)], 1))
-real_load, w.load = w.load, lambda: None
+# ficha: se abre sin reproducir ni tocar el historial, y «Volver» lo deja todo como estaba
+import copy
+w.hist = {"animeav1.com": {"A4": {"url": "https://animeav1.com/media/a4/2", "series": "https://animeav1.com/media/a4", "cover": "", "ts": 1, "aid": 0,
+          "eps": {"https://animeav1.com/media/a4/1": {"title": "Episodio 1", "seen": True}, "https://animeav1.com/media/a4/2": {"title": "Episodio 2", "seen": False, "ms": 65000, "len": 1000000}}}}}
+before = copy.deepcopy(w.hist)
+results = S.Eps([{"title": f"Serie {n}", "open": f"https://animeav1.com/media/s{n}", "qualities": None, "subs": []} for n in range(3)])
+results.search = ("https://animeav1.com/catalogo", "search")
+w.source = "busqueda"
+w.loaded(results)
+w.url.setText("mi búsqueda")
+plays, real_play = [], w.play
+w.play = lambda i, qidx=0, seek=None, failed={}: plays.append((i, seek, w.go))
+
+
+def series(name, n=3, info=None):
+    e = S.Eps({"title": f"Episodio {k}", "show": name, "html": f"https://animeav1.com/media/{name.lower()}/{k}", "qualities": None, "subs": [], "cover": "",
+               "series_url": f"https://animeav1.com/media/{name.lower()}"} for k in range(1, n + 1))
+    e.info = info or {}
+    return e
+
+
+w.show()
 w.cat_open(w.cat.item(0))
-check("pulsar una portada carga la serie", w.url.text() == "https://animeav1.com/media/a4")
-w.load = real_load
+check("pulsar una portada abre su ficha y pide la serie", w.stage.currentWidget() is w.cardpage and w.url.text() == "https://animeav1.com/media/a4" and asked[-1][0] is S.load)
+check("la ficha sale ya con lo que se sabe, y sin botón que reproduzca la serie anterior", w.card_title.text() == "A4" and w.card_text.text() == "s" and not w.card_play.isEnabled() and w.eps == [])
+check("en la ficha no está el panel", not w.side.isVisibleTo(w) and w.side_on)
+asked[-1][1](series("A4", info={"synopsis": "<b>Resumen</b>", "genres": ["Acción"], "year": "2023", "score": 9.24, "status": "Finalizado"}))
+check("abrir la ficha no reproduce ni apunta nada", plays == [] and w.hist == before)
+check("la ficha enseña los datos", w.card_meta.text() == "2023   ·   Finalizado   ·   ★ 9,2   ·   3 episodios" and w.card_genres.text() == "Acción")
+check("el resumen no se interpreta como HTML", w.card_text.textFormat() == Qt.TextFormat.PlainText and w.card_text.text() == "<b>Resumen</b>")
+check("los vistos salen marcados en la ficha", w.list.parentWidget() is not w.eppanel and "✓ Visto" in w.list.item(0).text() and "1:05" in w.list.item(1).text() and w.card_head.text().endswith("1 de 3 vistos"))
+w.card_play.click()
+check("continuar sigue en su episodio y su minuto, y suena", w.card_play.text() == "▶  Continuar por el 2" and plays == [(1, 65000, True)])
+w.go = False
+w.list_click(2)
+check("un episodio de la ficha se reproduce", plays[-1] == (2, None, True))
+w.go = False
+w.card_back()
+check("volver deja la página, la búsqueda y la lista", w.stage.currentWidget() is w.catpage and w.eps is results and w.url.text() == "mi búsqueda" and w.source == "busqueda" and w.search == results.search
+      and w.list.parentWidget() is w.eppanel and w.list.count() == 3 and w.side.isVisibleTo(w))
+w.play = real_play
+w.play(1)
+check("un resultado de búsqueda abre su ficha", w.stage.currentWidget() is w.cardpage and w.card["url"] == "https://animeav1.com/media/s1")
+w.play = lambda i, qidx=0, seek=None, failed={}: plays.append((i, seek, w.go))
+stale = asked[-1][1]
+plays.clear()
+w.card_back()
+stale(series("S1"))
+check("si vuelves antes de que cargue, no pisa nada", w.eps is results and not plays)
+w.open_card("https://animeav1.com/media/s2", "S2")
+asked[-1][1](series("S2"))
+check("sin datos la ficha aguanta", w.card_text.text() == "Esta serie no trae resumen." and w.card_img.text() == "Sin portada" and w.card_play.text() == "▶  Ver episodio 1" and asked[-1][0] is S.anilist_info)
+asked[-1][1]({"synopsis": "de AniList", "genres": ["Drama"], "score": 7.0, "year": "2020", "status": "", "cover": ""})
+check("lo que falta lo pone AniList", w.card_text.text() == "de AniList" and "★ 7,0" in w.card_meta.text())
+for e in w.eps:
+    w.hist.setdefault("animeav1.com", {}).setdefault("S2", {"url": e["html"], "eps": {}})["eps"][e["html"]] = {"title": e["title"], "seen": True}
+w.fill_list(); w.fill_card()
+w.card_play.click()
+check("todo visto: se puede volver a empezar", w.card_play.text() == "▶  Ver episodio 1" and plays == [(0, 0, True)])
+w.go = False
+w.bm = {"name": "", "folders": [{"name": "Vistos", "folders": [], "items": []}], "items": []}
+w.bm_add(("Vistos",), "S2", "https://animeav1.com/media/s2", "https://x/c.jpg")
+check("la ficha dice en qué lista está", w.card_bm.text() == " En «Vistos»")
+w.leave_card()
+w.bm_open(w.bmtree.topLevelItem(0).child(0))
+check("un marcador abre la ficha", w.stage.currentWidget() is w.cardpage and w.card["title"] == "S2")
+plays.clear()
+w.url.setText("https://animeav1.com/media/a4")
+w.load()
+asked[-1][1](series("A4"))
+check("un enlace pegado sigue directo, también desde la ficha", plays == [(1, 65000, False)] and w.stage.currentWidget() is not w.cardpage)
+plays.clear()
+w.home_open(w.home.item(0))
+asked[-1][1](series("S2" if w.home.item(0).text().startswith("S2") else "A4"))
+check("«Seguir viendo» sigue directo", len(plays) == 1 and w.stage.currentWidget() is not w.cardpage)
+w.open_card("https://www.youtube.com/watch?v=abc", "Suelto")
+check("un vídeo suelto de YouTube no tiene ficha", w.stage.currentWidget() is not w.cardpage and w.url.text().endswith("abc"))
+bad_cb, real_run = [], w.run
+w.run = lambda fn, ok, *a, bad=None: (asked.append((fn, ok, a)), bad_cb.append(bad))
+w.open_card("https://animeav1.com/media/s2", "S2")
+bad_cb[-1]("ValueError: sin conexión")
+check("si la serie no carga, la ficha lo dice y deja reintentar", w.notice.text() == "sin conexión" and w.card_play.text() == "Reintentar" and w.card_play.isEnabled())
+n = len(asked)
+w.card_play.click()
+check("reintentar vuelve a pedirla", len(asked) == n + 1 and w.card["state"] == "loading")
+w.activateWindow(); qt.processEvents(); QTest.keyClick(w, Qt.Key.Key_Escape)
+check("Esc sale de la ficha", w.stage.currentWidget() is not w.cardpage)
+
+# mil episodios: solo se piden las miniaturas a la vista
+w.run = real_run
+w.next_cover, keep_next = (lambda: None), w.next_cover
+long = series("Larga", 1000)
+for e in long:
+    e["cover"] = "https://cdn.animeav1.com/covers/777.jpg"
+w.open_card("https://animeav1.com/media/larga", "Larga")
+w.img_queue.clear()
+w.card_loaded(long)
+for _ in range(5):
+    qt.processEvents()
+asked_img = [u for u, _ in w.img_queue if "screenshots/777" in u]
+w.card_scroll.verticalScrollBar().setValue(20000)
+for _ in range(5):
+    qt.processEvents()
+more = [u for u, _ in w.img_queue if "screenshots/777" in u]
+check(f"de mil episodios solo se piden las miniaturas que se ven ({len(asked_img)}, {len(more)})", len(asked_img) < 40 and len(asked_img) < len(more) < 80)
+w.next_cover = keep_next
+w.img_queue.clear()
+w.card_back()
+w.run = lambda fn, ok, *a, bad=None: (asked.append((fn, ok, a)), bad_cb.append(bad))
+
+# lo último de YouTube: lo más nuevo arriba, un canal caído no tumba a los demás y no se insiste
+import time
+c1, c2, c3 = S.YT_CHANNELS
+vid = lambda i, days: {"title": f"T{i}", "show": f"Serie {i}", "label": f"Episodio {i}", "url": f"https://www.youtube.com/watch?v={i}", "cover": "", "ts": time.time() - days * 86400}
+w.show_yt()
+check("YouTube oficial pide lo último", w.stage.currentWidget() is w.newspage and asked[-1][0] is S.yt_latest and w.sec_yt.isChecked())
+asked[-1][1](({c1: [vid(1, 9)], c2: [vid(2, 1)]}, {c3: "YouTube está limitando las peticiones."}))
+check("lo más nuevo arriba", [w.newslist.item(k).text() for k in range(2)] == ["Serie 2\nEpisodio 2  ·  ayer", "Serie 1\nEpisodio 1  ·  hace\u00a01\u00a0semana"])
+check("el canal que falla lo dice", w.news_note.text() == "TMS Anime Latino: YouTube está limitando las peticiones." and not w.news_note.isHidden())
+n = len(asked)
+w.stage.setCurrentWidget(w.home)
+w.show_yt()
+check("con caché no se vuelve a preguntar", len(asked) == n and w.newslist.count() == 2)
+w.load_news()
+bad_cb[-1]("ConnectionError: x")
+check("si falla todo se queda lo que ya había", w.newslist.count() == 2 and not w.news_note.isHidden())
+plays.clear()
+w.news_open(w.newslist.item(0))
+check("un vídeo de lo último va directo", asked[-1][0] is S.load and asked[-1][2][1:] == ("https://www.youtube.com/watch?v=2",))
+asked[-1][1](S.Eps([{"title": "T2", "show": "Serie 2", "html": "https://www.youtube.com/watch?v=2", "qualities": None, "subs": []}]))
+check("y se reproduce", plays == [(0, None, True)] or plays == [(0, 0, True)])
+# dos vídeos de la misma serie: cada uno se reanuda en el suyo, desde Recientes y desde la portada
+w.hist, w.play = {}, real_play
+real_yt, S._yt = S._yt, lambda st, url, **k: {"id": url[-1], "title": f"Serie EP {url[-1]} | SUB", "duration": 1400, "channel_id": c1}
+for n, ms in ((1, 111000), (2, 222000)):
+    w.news_open({"it": type("I", (), {"data": lambda self, _, n=n: vid(n, 1)})()}["it"])
+    asked[-1][1](asked[-1][0](*asked[-1][2]))
+    w._entry(w.cur).update(ms=ms, len=1400000)
+w.play = lambda i, qidx=0, seek=None, failed={}: plays.append((w.eps[i]["html"][-1], seek))
+w.fill_tree(); w.fill_home()
+old = next(i for i in w.tree.findItems("Serie EP 1", Qt.MatchFlag.MatchStartsWith | Qt.MatchFlag.MatchRecursive) if i.childCount())
+for name, go, want in (("Recientes", lambda: w.tree_open(old.child(0)), ("1", 111000)), ("la portada", lambda: w.home_open(w.home.item(0)), ("2", 222000))):
+    plays.clear()
+    go()
+    asked[-1][1](asked[-1][0](*asked[-1][2]))
+    check(f"un vídeo de lo último se reanuda desde {name}", plays == [want])
+check("sin entradas repetidas", len(w.hist["www.youtube.com"]) == 2)
+loose = [i for i in w.tree.findItems("Serie EP", Qt.MatchFlag.MatchStartsWith | Qt.MatchFlag.MatchRecursive) if i.childCount()]
+check("los sueltos de una serie comparten tarjeta, y en Recientes siguen los dos", [w.home.item(k).text() for k in range(w.home.count())] == ["Serie\nEpisodio 2"] and len(loose) == 2)
+kept = json.loads(json.dumps(w.hist))
+for sh in w.hist["www.youtube.com"].values():
+    sh["aid"] = 77  # AniList reconoce la serie en los dos títulos
+w.fill_tree(); w.fill_home()
+loose = [i for i in w.tree.findItems("Serie EP", Qt.MatchFlag.MatchStartsWith | Qt.MatchFlag.MatchRecursive) if i.childCount()]
+loose[0].setSelected(True)
+w.tree_delete()
+check("con el mismo ID siguen siendo dos en Recientes, y borrar uno deja el otro", len(loose) == 2 and len(w.hist["www.youtube.com"]) == 1)
+w.hist = kept
+w.fill_home()
+w.forget_show(w.home.item(0).data(Qt.ItemDataRole.UserRole))
+check("quitar la tarjeta los quita todos", w.hist == {} and w.home.count() == 0)
+S._yt = real_yt
+w.open_card("https://animeav1.com/media/s2", "S2")
+w.fullscreen(); w.fullscreen()
+check("salir de pantalla completa en la ficha no saca el panel", w.stage.currentWidget() is w.cardpage and not w.side.isVisibleTo(w))
+w.card_back()
+w.show_yt()
+w.news_open(w.newslist.item(0))
+bad_cb[-1]("ValueError: bloqueado")
+check("si no abre, lo siguiente no suena solo", not w.go and w.notice.text() == "bloqueado")
+w.show_notice("")
+# el panel cede el sitio si no tiene nada que enseñar, y vuelve con los resultados
+w.side_on, w.eps, w.search = True, [], None
+w.tabs.setCurrentWidget(w.eppanel)
+w.show_yt()
+check("sin serie, el panel deja su sitio", not w.side.isVisibleTo(w))
+w.loaded(S.Eps([{"title": "R", "open": "https://animeav1.com/media/r", "qualities": None, "subs": []}]))
+check("los resultados lo traen", w.side.isVisibleTo(w))
+w.show_catalog()
+check("cambiar de página cierra los resultados", w.eps == [] and not w.side.isVisibleTo(w))
+w.open_tab(4)
+check("Ctrl+5 saca el Horario", w.side.isVisibleTo(w) and w.tabs.stack.currentWidget() is w.schedtree)
+w.tabs.setCurrentWidget(w.eppanel)
+w.sync_side()
+w.toggle_side()
+check("el botón Panel lo abre con algo dentro", w.side.isVisibleTo(w) and w.tabs.stack.currentWidget() is w.tree)
+w.tabs.setCurrentWidget(w.eppanel)
+w.sync_side()
+
+# rejilla: las columnas calculadas son las que se ven, y se maneja con el teclado
+from PyQt6.QtTest import QTest
+w.cat.clear()
+for k in range(30):
+    it = A.QListWidgetItem(f"T{k}")
+    it.setData(Qt.ItemDataRole.UserRole, {"url": f"https://animeav1.com/media/t{k}", "title": f"T{k}", "cover": "", "synopsis": ""})
+    it.setData(A.Tiles.TILE, {})
+    w.cat.addItem(it)
+def columns(width):
+    grid = A.Tiles(300 / 212, 170)
+    for k in range(30):
+        grid.addItem(str(k))
+    grid.resize(width, 500)
+    grid.show()
+    return grid.cols, sum(grid.visualItemRect(grid.item(k)).y() == grid.visualItemRect(grid.item(0)).y() for k in range(30))
+check("la rejilla llena el ancho", all(a == b for a, b in map(columns, range(360, 1500, 57))) and columns(368)[0] == 2)
+w.cat.setCurrentRow(0)
+vol = w.vol.value()
+QTest.keyClick(w.cat, Qt.Key.Key_Right)
+QTest.keyClick(w.cat, Qt.Key.Key_Return)
+check("flechas e Intro abren una tarjeta", w.stage.currentWidget() is w.cardpage and w.card["title"] == "T1" and w.vol.value() == vol)
+w.card_back()
+name = A.TilePainter.two_lines(w.fontMetrics(), "Un título larguísimo que no cabe de ninguna manera en dos líneas", 90)
+check("título en dos líneas con puntos suspensivos", len(name) == 2 and name[1].endswith("…"))
+w.cat.clear()
+w.cat_page = 0
+w.run, w.play, w.eps, w.search, w.hist, w.bm, w.card = real_run, real_play, [], None, {}, bm_mod.load(), {}
+w.sbox.hide()
 w.stage.setCurrentWidget(w.home)
 page = 'results:[{id:"7",title:"A \\"b\\"",synopsis:null,categoryId:1,slug:"a-b",category:a}],pagination:{totalPages:3}'
 real_text, S._text = S._text, lambda *a, **k: page
@@ -740,6 +955,9 @@ with mock.patch.object(snow, "season", lambda: True):
         w.snow.fall()
     check("la nieve cuaja sin pasarse", 0 < max(w.snow.ground) <= w.snow.TOP)
     w.snow.grab()
+    w.stage.setCurrentWidget(w.catpage)
+    w.grab()  # coloca la página
+    check("la nieve no pisa los controles ni las tarjetas, y le queda sitio", all(w.solid().contains(x.mapTo(w.stage, x.rect().center())) for x in (w.cat_search, w.cat)) and not (A.QRegion(w.stage.rect()) - w.solid()).isEmpty())
     w.stage.setCurrentWidget(w.video)
     check("no nieva sobre el vídeo", not w.snow.isVisibleTo(w.stage) and not w.snow.timer.isActive())
     w.stage.setCurrentWidget(w.home)
@@ -1204,6 +1422,12 @@ calls.clear()
 w.tree_open(w.tree.topLevelItem(0).child(0).child(0))
 check("un episodio de Recientes abre su serie por ahí", w.url.text() == "https://www.youtube.com/playlist?list=PL1" and w.want == f"{V_}abc9")
 w.want = None
+D = A.descargas_yt
+with mock.patch.object(w.ytdl, "offer", return_value=False) as offer:
+    w.dl_dialog(0, 1)
+check("sin «Descargar vídeos» se ofrece, y si dices que no, no pasa nada", offer.called and w.stage.currentWidget() is not w.ytdl and w.sec_dl.isHidden() and not w.ytdl.links.toPlainText())
+D.engine().parent.mkdir(parents=True, exist_ok=True)
+D.engine().write_bytes(b"MZ")
 w.dl_dialog(0, 1)
 check("Descargar manda el enlace del episodio a «Descargar vídeos»", w.stage.currentWidget() is w.ytdl and w.ytdl.links.toPlainText() == f"{V_}abc9" and not w.dl_busy)
 w.dl_dialog(False)

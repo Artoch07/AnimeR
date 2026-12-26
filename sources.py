@@ -155,16 +155,18 @@ def is_yt(url):
     return h == "youtu.be" or h == "youtube.com" or h.endswith(".youtube.com")
 
 
-def _yt(st, url, flat=True):
+def _yt(st, url, flat=True, **extra):
     """Ni cuentas, ni cookies, ni rodeos: lo que el canal no ofrece en este país no se ve."""
     with _ydl(st, geo_bypass=False, extract_flat="in_playlist" if flat else False,
               # títulos en español solo en los listados: con lang=es YouTube niega algunos vídeos sueltos que sin él sí da
-              extractor_args={"youtubetab": {"lang": ["es"]}, "youtube": {"lang": ["es"]}} if flat else {}) as y:
+              **{"extractor_args": {"youtubetab": {"lang": ["es"]}, "youtube": {"lang": ["es"]}} if flat else {}, **extra}) as y:
         try:
             info = y.extract_info(url, download=False)
         except Exception as e:
             if re.search("available in your country|en tu país", str(e)):  # responde en el idioma pedido, o en inglés
                 raise ValueError("El canal no ofrece este vídeo en tu país") from None
+            if re.search("HTTP Error 429|Too Many Requests|not a bot", str(e)):
+                raise ValueError("YouTube está limitando las peticiones. Prueba dentro de un rato") from None
             raise ValueError("YouTube no lo entrega: " + re.sub(r"\x1b\[[\d;]*m|^ERROR: |\[[\w:]+\] ", "", str(e))[:200]) from None
     if info is None:
         raise ValueError("YouTube no ha devuelto nada")
@@ -180,6 +182,9 @@ def _yt_cover(e):
 
 def _plain(s):
     return "".join(c for c in unicodedata.normalize("NFD", s.casefold()) if not unicodedata.combining(c))
+
+
+_YT_SKIP = re.compile(r"portugu|dublado|\bbr\b|\bopenings?\b|trailer|teaser|\btalks\b")  # sobre el título sin tildes ni mayúsculas
 
 
 def yt_search(st, query):
@@ -198,7 +203,7 @@ def yt_search(st, query):
     hit = lambda e: e and all(w in _plain(e.get("title") or "") for w in words)
     item = lambda e, url: {"title": e["title"], "qualities": None, "subs": [], "open": url, "cover": _yt_cover(e)}
     for a, b in found:
-        lists += [item(e, f"https://www.youtube.com/playlist?list={e['id']}") for e in a.result() if hit(e) and not re.search(r"portugu|dublado|\bopenings?\b|trailer|\btalks\b", _plain(e["title"]))]
+        lists += [item(e, f"https://www.youtube.com/playlist?list={e['id']}") for e in a.result() if hit(e) and not _YT_SKIP.search(_plain(e["title"]))]
         videos += [item(e, f"https://www.youtube.com/watch?v={e['id']}") for e in (b.result() if b else []) if hit(e) and (e.get("duration") or 0) >= YT_MIN]
     if not lists + videos:
         raise errors[0] if len(errors) == len(YT_CHANNELS) else ValueError(f"Sin resultados en los canales oficiales de YouTube para «{query}»")
@@ -208,11 +213,46 @@ def yt_search(st, query):
 
 
 YT_MIN = 150  # segundos: por debajo son avances y clips
-_EP = re.compile(r"(?:\bS\d+\s*:?\s*E|\bepisod[eio]+|\bEP|\bE|\bcap[ií]tulo|\b\d{1,2}x)[\s.:#]*(\d{1,4})\b", re.I)
+_EP = re.compile(r"(?:\bS\d+\s*:?\s*E|\bepisod[eio]+|\bEP|\bE|\bcap[ií]tulo|\bchapter|\b\d{1,2}x)[\s.:#]*(\d{1,4})\b", re.I)
 
 
 def ep_number(title):
     return int(m[1]) if (m := _EP.search(title)) else None
+
+
+def _yt_name(title):
+    """(serie, episodio) de un vídeo suelto: «KILL BLUE (2026) EP 3 | SUB» -> («KILL BLUE (2026)», «Episodio 3»)."""
+    t = re.sub(r"【[^】]*】|\[[^\]]*\]|^\s*binge watch\s*:?", "", title, flags=re.I)
+    m = _EP.search(t)
+    show = (t[:m.start()] if m else re.split(r"\s[|•]\s", t)[0]).strip(" |•:-–(") or title
+    return show, f"Episodio {int(m[1])}" if m else "Completo" if re.search(r"complet|full episodes|marathon", t, re.I) else ""
+
+
+def yt_latest(st):
+    """Lo último de cada canal oficial: ({canal: vídeos}, {canal: motivo del fallo}). La lista del canal ya viene sin lo que no se ve en este país (el RSS no);
+    solo da fechas aproximadas, así que el día exacto sale del RSS si responde."""
+    def ask(cid):
+        info = _yt(st, f"https://www.youtube.com/channel/{cid}/videos", playlistend=30, extractor_args={"youtubetab": {"lang": ["es"], "approximate_date": [""]}})
+        try:
+            days = dict(re.findall(r"<yt:videoId>([\w-]+)</yt:videoId>.*?<published>([^<]+)</published>", _text(st, f"https://www.youtube.com/feeds/videos.xml?playlist_id=UULF{cid[2:]}"), re.S))
+        except Exception:
+            days = {}
+        out, ts = [], time.time()
+        for e in info.get("entries") or []:
+            if not e or (e.get("duration") or 0) < YT_MIN or _YT_SKIP.search(_plain(e["title"])):
+                continue
+            show, label = _yt_name(e["title"])
+            ts = min(ts, datetime.fromisoformat(days[e["id"]]).timestamp() if e["id"] in days else e.get("timestamp") or 0)  # el canal ya va de nuevo a viejo
+            out.append({"title": e["title"], "show": show, "label": label, "url": f"https://www.youtube.com/watch?v={e['id']}", "cover": _yt_cover(e), "ts": ts})
+        return out
+    good, bad = {}, {}
+    with ThreadPoolExecutor(3) as ex:
+        for cid, job in [(c, ex.submit(ask, c)) for c in YT_CHANNELS]:
+            try:
+                good[cid] = job.result()
+            except Exception as e:
+                bad[cid] = str(e)
+    return good, bad
 
 
 def _yt_eps(entries, info, url):
@@ -244,6 +284,7 @@ def yt_load(st, url):
     eps = Eps(_yt_eps(info["entries"] if "entries" in info else [info], info, url))
     if not eps:
         raise ValueError("Esa lista de YouTube no tiene episodios completos")
+    eps.info = {"synopsis": info.get("description") or ""}
     if "entries" in info:  # antes de abrirla: si el canal no la da en este país, mejor decirlo ya
         try:
             _yt(st, eps[0]["html"], flat=False)
@@ -397,8 +438,33 @@ def _parse(st, url):
 
 
 class Eps(list):
-    """Lista de episodios + el buscador (acción, campo) que tenga la página, si lo tiene."""
+    """Lista de episodios + el buscador (acción, campo) que tenga la página, si lo tiene, y los datos de la serie para su ficha."""
     search = None
+    info = {}
+
+
+def _sheet(text, url):
+    """Datos de la serie que ya trae su página de AnimeAV1: resumen, géneros, año, nota y estado. Lo que falte, no sale."""
+    m = re.match(r"/media/([\w-]+)", urlparse(url).path)
+    a = text.find("data:{media:{")
+    b = text.find(f'slug:"{m[1]}"', a) if m and a >= 0 else -1  # más abajo vienen las series relacionadas, con los mismos campos
+    if b < 0:
+        return {}
+    seg, out = text[a:b], {}
+    if s := re.search(r'synopsis:("(?:[^"\\]|\\.)*")', seg):
+        seg = seg.replace(s[0], "")
+        try:
+            out["synopsis"] = json.loads(s[1]).strip()
+        except ValueError:
+            pass
+    if g := re.search(r"genres:\[(.*?)\]", seg, re.S):
+        out["genres"] = re.findall(r'name:"([^"\\]+)"', g[1])
+    for key, pattern in (("year", r'startDate:"(\d{4})'), ("score", r"score:(\d+(?:\.\d+)?)"), ("status", r"status:(\d)")):
+        if v := re.search(pattern, seg):
+            out[key] = v[1]
+    out["status"] = {"0": "Finalizado", "2": "En emisión"}.get(out.get("status"), "")
+    out["score"] = float(out.get("score") or 0)
+    return out
 
 
 def _search_one(st, action, field, query):
@@ -439,6 +505,31 @@ def anilist_id(st, name):
     norm = lambda t: re.sub(r"[\W_]+", "", (t or "").casefold())
     found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"s": name}}).json()["data"]["Page"]["media"]
     return next((m["id"] for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])])), 0)
+
+
+_GENRES = {"Action": "Acción", "Adventure": "Aventura", "Comedy": "Comedia", "Fantasy": "Fantasía", "Horror": "Terror", "Mahou Shoujo": "Magical girl", "Music": "Música",
+           "Mystery": "Misterio", "Psychological": "Psicológico", "Sci-Fi": "Ciencia ficción", "Slice of Life": "Recuentos de la vida", "Sports": "Deportes",
+           "Supernatural": "Sobrenatural", "Thriller": "Suspenso"}
+
+
+def anilist_info(st, title):
+    """Datos para la ficha cuando la web no los da (YouTube). Solo si el nombre, la temporada y el año cuadran: mejor nada que los de otra serie."""
+    norm = lambda t: re.sub(r"[\W_]+", "", (t or "").casefold())
+    season = re.search(r"\b(?:season|temporada)\s*(\d+)", title, re.I)
+    name = re.split(r"\s*[|•]\s*|\b(?:season|temporada)\b", re.sub(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】", "", title), flags=re.I)[0].strip(" -:")
+    if season and int(season[1]) > 1:
+        name += f" Season {season[1]}"
+    year = re.search(r"\b(?:19|20)\d\d\b", title.replace(name, ""))
+    gql = ("query($s:String){Page(perPage:5){media(search:$s,type:ANIME,sort:SEARCH_MATCH){synonyms title{romaji english} startDate{year} genres averageScore status "
+           "description(asHtml:false) coverImage{extraLarge}}}}")
+    found = fetch(st, "https://graphql.anilist.co", json={"query": gql, "variables": {"s": name}}).json()["data"]["Page"]["media"]
+    m = next((m for m in found if norm(name) in map(norm, [*m["title"].values(), *(m.get("synonyms") or [])]) and (not year or m["startDate"]["year"] == int(year[0]))), None)
+    if not m:
+        return {}
+    text = re.sub(r"\n\s*\n\s*", "\n\n", unescape(re.sub(r"<[^>]+>", "", m.get("description") or "")))
+    return {"title": m["title"].get("english") or m["title"].get("romaji") or "", "synopsis": re.sub(r"\s*\((?:Source|Fuente):[^)]*\)", "", text).strip(), "genres": [_GENRES.get(g, g) for g in m.get("genres") or []],
+            "year": str(m["startDate"]["year"] or ""), "score": (m.get("averageScore") or 0) / 10, "cover": (m.get("coverImage") or {}).get("extraLarge") or "",
+            "status": {"FINISHED": "Finalizado", "RELEASING": "En emisión", "NOT_YET_RELEASED": "Próximamente", "HIATUS": "En pausa", "CANCELLED": "Cancelado"}.get(m.get("status"), "")}
 
 
 def next_season(st, name, series_url):
@@ -526,7 +617,10 @@ def _media_eps(text, url):
     m = re.match(r"(/media/[\w-]+)(?:/\d+)?/?$", urlparse(url).path)
     if not m:
         return []
-    nums = sorted({int(n) for n in re.findall(re.escape(m.group(1)) + r'/(\d+)"', text)})
+    nums = {int(n) for n in re.findall(re.escape(m.group(1)) + r'/(\d+)"', text)}
+    if full := re.search(r"episodes:\[(\{id:\d+,number:.*?)\]", text, re.S):  # la página solo enlaza 50; la lista entera va en sus datos
+        nums |= {int(n) for n in re.findall(r"number:(\d+)\b(?!\.)", full[1])}
+    nums = sorted(nums)
     return [{"title": f"Episodio {n}", "qualities": None, "subs": [], "html": urljoin(url, f"{m.group(1)}/{n}")} for n in nums]
 
 
@@ -588,6 +682,7 @@ def html_load(st, url):
     p = _parse(st, url)
     eps = Eps(_html_eps(p, url))
     eps.search = p.search
+    eps.info = _sheet(p.text, url)
     series = p.series_url or (url if urlparse(url).path.startswith(("/anime/", "/media/")) else "")
     for e in eps:
         e.update(show=p.show, series_url=series, cover=p.cover)

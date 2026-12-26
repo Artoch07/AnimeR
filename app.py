@@ -9,15 +9,16 @@ import shutil
 import subprocess
 import time
 import traceback
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
 import vlc
-from PyQt6.QtCore import QByteArray, QDateTime, QEvent, QLocale, QLibraryInfo, QPoint, QTranslator, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QCursor, QColor, QPainter, QPainterPath, QPen, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtCore import QByteArray, QDateTime, QEvent, QLocale, QLibraryInfo, QObject, QPoint, QTranslator, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCursor, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap, QRegion, QShortcut
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QInputDialog,
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-                             QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QScrollArea, QSystemTrayIcon, QProgressBar, QLayout, QStackedWidget, QStyle, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QListWidgetItem, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QScrollArea, QSystemTrayIcon, QProgressBar, QLayout, QStackedWidget, QStyle, QStyledItemDelegate, QToolTip, QToolButton, QButtonGroup, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import bookmarks as bm
 import config
@@ -117,11 +118,16 @@ class SettingsDialog(QDialog):
         self.lbl_cap, self.lbl_fcap = QLabel("Límite total de descargas"), QLabel("Límite por archivo")
         f.addRow(self.lbl_cap, self.cap)
         f.addRow(self.lbl_fcap, self.fcap)
-        if hasattr(parent, "ytdl") and descargas_yt.engine().is_file():
-            self.engine_btn = QPushButton("Quitar yt-dlp (el programa de «Descargar vídeos»)")
+        if hasattr(parent, "ytdl"):
+            head = QLabel("Descargar vídeos")
+            head.setObjectName("head")
+            f.addRow(head)
+            self.engine_btn = QPushButton()
             self.engine_btn.setAutoDefault(False)
-            self.engine_btn.clicked.connect(self.remove_engine)
+            self.engine_btn.clicked.connect(self.engine_click)
             f.addRow(self.engine_btn)
+            parent.ytdl.changed.connect(self.sync_engine)
+            self.sync_engine()
         self.dl.toggled.connect(self.sync_dl)
         self.sync_dl()
         self.adv_btn = QPushButton("Avanzado  ▸")
@@ -185,16 +191,28 @@ class SettingsDialog(QDialog):
         for w in (self.ahead, self.cap, self.fcap, self.lbl_ahead, self.lbl_cap, self.lbl_fcap):
             w.setEnabled(on)
 
-    def remove_engine(self):
+    def sync_engine(self):
+        installing = self.parent().ytdl.installing
+        self.engine_btn.setEnabled(not installing)
+        self.engine_btn.setText("Descargando…" if installing else "Borrar «Descargar vídeos»…" if descargas_yt.engine().is_file() else "Descargar vídeos de YouTube y otras webs…")
+
+    def engine_click(self):
         ytdl = self.parent().ytdl
+        if not descargas_yt.engine().is_file():
+            return ytdl.need_engine(lambda: None)
         if ytdl.busy():
             return QMessageBox.information(self, "Ajustes", "Hay una descarga en curso. Espera a que termine o cancélala.")
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        for text in ("¿Borrar «Descargar vídeos»?\n\nSe quita su programa (yt-dlp) y desaparece del menú principal. Los vídeos que ya bajaste no se borran.",
+                     "¿Seguro que quieres borrarlo?\n\nPara volver a usarlo tendrás que descargarlo otra vez."):
+            if QMessageBox.question(self, "Borrar «Descargar vídeos»", text, yes | no, no) != yes:
+                return
         try:
             ytdl.remove_engine()
         except OSError as e:
-            return QMessageBox.warning(self, "Ajustes", f"No se pudo quitar yt-dlp: {e}")
-        self.engine_btn.setEnabled(False)
-        self.engine_btn.setText("yt-dlp quitado. Tus vídeos siguen en su carpeta")
+            return QMessageBox.warning(self, "Ajustes", f"No se pudo borrar yt-dlp: {e}")
+        if self.parent().stage.currentWidget() is ytdl:
+            self.parent().stage.setCurrentWidget(self.parent().home)
 
     def doms(self):
         return [d.strip().lower() for d in self.allow.toPlainText().splitlines() if d.strip()]
@@ -282,7 +300,8 @@ QSpinBox::up-button{subcontrol-origin:border;subcontrol-position:top right;width
 QSpinBox::down-button{subcontrol-origin:border;subcontrol-position:bottom right;width:24px;border-left:1px solid #33272c;border-bottom-right-radius:9px;background:#221b1e}
 QSpinBox::up-button:hover,QSpinBox::down-button:hover{background:#2f2429}
 QSpinBox::up-button:pressed,QSpinBox::down-button:pressed{background:#d7263d}
-QPushButton#section{background:transparent;border:0;border-radius:9px;padding:6px 14px;color:#9aa1b2;font-weight:600}
+QPushButton#section{background:transparent;border:1px solid transparent;border-radius:9px;padding:6px 14px;color:#9aa1b2;font-weight:600}
+QPushButton#section:focus{border-color:#ff3b4e}
 QPushButton#section:hover{background:#241c1f;color:#e8e8ec}
 QPushButton#section:checked{background:#d7263d;color:white}
 QPushButton#error{background:#3a1a1f;border:1px solid #d7263d;border-radius:8px;padding:2px 10px;color:#ffd7dc}
@@ -297,6 +316,7 @@ QSpinBox::down-arrow{image:url(@DOWN@);width:10px;height:10px}
 QComboBox QAbstractItemView{background:#1d171a;border:1px solid #33272c;selection-background-color:#d7263d;outline:0}
 QPushButton{background:#221b1e;border:1px solid #33272c;border-radius:9px;padding:7px 14px}
 QPushButton:hover{background:#2f2429;border-color:#5c3b43}
+QPushButton:focus,QListWidget:focus,QTreeWidget:focus,QComboBox:focus{border-color:#ff3b4e}
 QPushButton:pressed{background:#43292f}
 QPushButton:disabled{background:#161113;border-color:#221b1e;color:#5b6070}
 QPushButton#primary{background:#d7263d;border-color:#d7263d;color:white;font-weight:600}
@@ -338,16 +358,25 @@ QScrollBar::handle:vertical{background:#3d2d32;border-radius:5px;min-height:28px
 QScrollBar::handle:vertical:hover{background:#5c3b43}
 QScrollBar::add-line,QScrollBar::sub-line{height:0}
 QLabel#head{color:#9aa1b2;padding:2px 4px}
-QListWidget#home{background:#110d0f;padding:12px}
-QListWidget#home::item{padding:6px}
-QListWidget#home::item:selected,QListWidget#home::item:selected:!active{border-left:0}
+QListWidget#home{background:#110d0f;padding:4px 0}
 QPushButton#skip{background:rgba(12,13,17,175);border:1px solid rgba(255,255,255,170);border-radius:8px;color:white;font-size:15px;font-weight:600;padding:11px 22px}
 QPushButton#skip:hover{background:rgba(255,255,255,225);color:#0b0c0f}
 QPushButton#brand{background:transparent;border:1px solid transparent;border-radius:19px;padding:3px 12px 3px 4px;font-size:17px;font-weight:700;color:#ffffff}
 QPushButton#brand:hover{background:#221b1e;border-color:#d7263d}
 QListWidget#home{border:0}
-QLabel#now{font-size:15px;font-weight:600;padding:2px 2px}
+QLabel#now{font-size:16px;font-weight:600;padding:2px 8px}
 QMessageBox QLabel{color:#e8e8ec}
+QWidget#card QLabel,QWidget#card QScrollArea,QWidget#cardbody,QWidget#cardplain{background:transparent}
+QWidget#card QListWidget{background:transparent;border:0;padding:0}
+QWidget#card QListWidget::item{background:rgba(255,255,255,14)}
+QWidget#card QListWidget::item:hover{background:rgba(255,255,255,34)}
+QWidget#card QListWidget::item:selected{background:rgba(255,255,255,56)}
+QWidget#card QWidget#qt_scrollarea_vcontainer,QWidget#card QScrollBar{background:transparent}
+QLabel#cardtitle{font-size:26px;font-weight:700;color:#ffffff}
+QLabel#cardmeta,QLabel#cardtext{font-size:14px;color:#d5d2d8}
+QLabel#cardgenres{color:#9aa1b2}
+QLabel#cardhead{font-size:16px;font-weight:600;color:#ffffff}
+QWidget#card QLabel#cardcover{background:rgba(255,255,255,14);border-radius:12px;color:#9aa1b2}
 """
 
 
@@ -378,6 +407,9 @@ def asset(*name):
 
 def theme_img(theme, img):
     return (str(MINE[theme] / f"{img}.png") if theme in MINE else asset(theme.lower(), f"{img}.png")).replace("\\", "/")
+
+
+SEEN = "#a3a9b8"  # lo ya visto: apagado, pero legible
 
 
 class VideoFrame(QFrame):
@@ -458,16 +490,214 @@ class FlowLayout(QLayout):
         return s
 
     def _place(self, r, test):
-        x, y, lh = r.x(), r.y(), 0
+        x, y, lh, row = r.x(), r.y(), 0, []
+
+        def put():
+            for i, x, sz in row if not test else ():
+                i.setGeometry(QRect(QPoint(x, y + (lh - sz.height()) // 2), sz))  # centrados en su fila
         for i in self.items:
+            if i.widget() and i.widget().isHidden():
+                continue
             sz = i.sizeHint()
             if x + sz.width() > r.right() + 1 and lh:
-                x, y, lh = r.x(), y + lh + self.vs, 0
-            if not test:
-                i.setGeometry(QRect(QPoint(x, y), sz))
+                put()
+                x, y, lh, row = r.x(), y + lh + self.vs, 0, []
+            row.append((i, x, sz))
             x += sz.width() + self.hs
             lh = max(lh, sz.height())
+        put()
         return y + lh - r.y()
+
+
+class ListKeys(QObject):
+    """En una lista con el foco, las flechas la recorren (y no mueven el volumen) e Intro abre. Viendo un vídeo mandan sus teclas."""
+    MOVE = (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right)
+
+    def __init__(self, view, watching, open_):
+        super().__init__(view)
+        self.watching, self.open = watching, open_
+        view.installEventFilter(self)
+
+    def eventFilter(self, w, e):
+        if e.type() == QEvent.Type.ShortcutOverride and e.key() in self.MOVE and not self.watching():
+            e.accept()
+            return True
+        if e.type() == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            it = w.currentItem()
+            if it and it.flags() & Qt.ItemFlag.ItemIsEnabled:
+                self.open(it)
+            return True
+        return False
+
+
+class Tiles(QListWidget):
+    """Rejilla de tarjetas (portada, catálogo y YouTube): reparte el ancho en columnas iguales y las pinta enteras.
+    Cada tarjeta es un elemento con «título\nlínea» y, en TILE, lo que lleva encima la imagen: tag, badge, local, frac y line."""
+    TILE = Qt.ItemDataRole.UserRole + 2
+    LEAST = 160  # ancho mínimo de una columna
+
+    def __init__(self, ratio, wide, line=True):
+        super().__init__()
+        self.ratio, self.wide, self.line, self.cols = ratio, wide, line, 1  # alto/ancho de la imagen, ancho cómodo, ¿lleva línea bajo el título?
+        self.setObjectName("home")
+        self.setViewMode(QListWidget.ViewMode.IconMode)
+        self.setMovement(QListWidget.Movement.Static)
+        self.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setItemDelegate(TilePainter(self))
+
+    def fit(self):
+        room = self.width() - 28  # barra de desplazamiento y holgura, esté o no: si no, al aparecer cambiaría las columnas
+        self.cols = max(room // self.wide, 2 if room >= 2 * self.LEAST else 1)
+        w = room // self.cols - 1
+        cell = QSize(w, int((w - 16) * self.ratio) + 26 + self.fontMetrics().height() * (3 if self.line else 2))
+        if cell != self.gridSize():
+            self.setGridSize(cell)
+            self.verticalScrollBar().setSingleStep(cell.height() // 4)
+
+    def resizeEvent(self, e):
+        self.fit()
+        super().resizeEvent(e)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.count() == 1 and self.item(0).data(self.TILE) is None:  # un aviso, no una tarjeta
+            p = QPainter(self.viewport())
+            p.setPen(QColor("#9aa1b2"))
+            p.drawText(self.viewport().rect().adjusted(20, 30, -20, 0), Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap, self.item(0).text())
+
+    def cards(self):
+        """Los huecos de las tarjetas que se ven."""
+        for k in range(self.verticalScrollBar().value() // max(self.gridSize().height(), 1) * self.cols, self.count()):
+            r = self.visualItemRect(self.item(k))
+            if r.top() > self.viewport().height():
+                return
+            yield r
+
+
+class TilePainter(QStyledItemDelegate):
+    def sizeHint(self, o, i):
+        return self.parent().gridSize()
+
+    @staticmethod
+    def two_lines(fm, text, w):
+        first, rest = "", text.split()
+        while rest and fm.horizontalAdvance(f"{first} {rest[0]}".strip()) <= w:
+            first = f"{first} {rest.pop(0)}".strip()
+        cut = lambda t: fm.elidedText(t, Qt.TextElideMode.ElideRight, w)
+        return [first, cut(" ".join(rest))] if first and rest else [first or cut(text)]
+
+    def paint(self, p, o, i):
+        d = i.data(Tiles.TILE)
+        if d is None:
+            return
+        name, _, line = i.data(Qt.ItemDataRole.DisplayRole).partition("\n")
+        hot, key = (bool(o.state & s) for s in (QStyle.StateFlag.State_MouseOver, QStyle.StateFlag.State_HasFocus))
+        accent = QColor("#" + COLOR[2])
+        p.save()
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        p.setPen(QPen(accent, 2) if key else Qt.PenStyle.NoPen)
+        if hot or key:
+            p.setBrush(QColor(255, 255, 255, 22))
+            p.drawRoundedRect(QRectF(o.rect).adjusted(2, 2, -2, -2), 12, 12)
+        pic = QRectF(o.rect.x() + 8, o.rect.y() + 8, o.rect.width() - 16, int((o.rect.width() - 16) * self.parent().ratio))
+        path = QPainterPath()
+        path.addRoundedRect(pic, 9, 9)
+        p.save()
+        p.setClipPath(path)
+        p.fillRect(pic, QColor("#221b1e"))
+        icon = i.data(Qt.ItemDataRole.DecorationRole)
+        if icon and not icon.isNull():
+            pm = icon.pixmap(QSize(999, 999))
+            p.drawPixmap(pic, pm, QRectF(pm.rect()))
+        if d.get("frac"):
+            bar = QRectF(pic.x(), pic.bottom() - 5, pic.width(), 5)
+            p.fillRect(bar, QColor(0, 0, 0, 190))
+            bar.setWidth(pic.width() * d["frac"])
+            p.fillRect(bar, accent)
+        p.restore()
+        if hot:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(accent, 2))
+            p.drawPath(path)
+        font = QFont(o.font)
+        small = QFont(font)
+        small.setPixelSize(11)
+        small.setBold(True)
+        p.setFont(small)
+        for text, fill, right, low in ((d.get("tag"), QColor(12, 10, 11, 225), True, True), (d.get("badge"), QColor("#" + COLOR[0]), True, False), (d.get("local") and "En tu PC", QColor("#1f8a4c"), False, False)):
+            if text:
+                w = min(p.fontMetrics().horizontalAdvance(text) + 14, pic.width() - 12)
+                box = QRectF(pic.right() - w - 6 if right else pic.x() + 6, pic.bottom() - 26 if low else pic.y() + 6, w, 20)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(fill)
+                p.drawRoundedRect(box, 6, 6)
+                p.setPen(QColor("white"))
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        p.setPen(QColor("#ffffff" if hot or key else "#e8e8ec"))
+        fm, x, y = p.fontMetrics(), int(pic.x()) + 1, int(pic.bottom()) + 7 + p.fontMetrics().ascent()
+        for text in self.two_lines(fm, name, int(pic.width()) - 2):
+            p.drawText(x, y, text)
+            y += fm.height()
+        font.setWeight(QFont.Weight.Normal)
+        p.setFont(font)
+        p.setPen(QColor("#a3a9b8"))
+        p.drawText(x, y, p.fontMetrics().elidedText(d.get("line", line), Qt.TextElideMode.ElideRight, int(pic.width()) - 2))
+        p.restore()
+
+
+class EpisodeList(QListWidget):
+    """Avisa al pintarse: así se piden solo las miniaturas que se ven, sea al abrir, al desplazar o al ensanchar."""
+    painted = pyqtSignal()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        self.painted.emit()
+
+
+class Backdrop(QWidget):
+    """Página con una portada desenfocada y oscura de fondo."""
+    resized = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.src = self.done = None
+
+    def set_image(self, pm):
+        self.src, self.done = None if pm is None or pm.isNull() else pm, None
+        self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.resized.emit()
+
+    def paintEvent(self, e):
+        if not self.src:
+            return
+        if self.done is None or self.done.size() != self.size():  # reducir y ampliar desenfoca; una vez por tamaño, no en cada pintado
+            grow, smooth = Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+            pm = self.src
+            for size in (QSize(28, 28), QSize(90, 90), QSize(270, 270), self.size()):
+                pm = pm.scaled(size, grow, smooth)
+            self.done = pm.copy((pm.width() - self.width()) // 2, (pm.height() - self.height()) // 3, self.width(), self.height())
+            shade = QLinearGradient(0, 0, 0, self.height())
+            shade.setColorAt(0, QColor(10, 8, 9, 165))
+            shade.setColorAt(1, QColor(10, 8, 9, 225))
+            p = QPainter(self.done)
+            p.fillRect(self.done.rect(), shade)
+            p.end()
+        p = QPainter(self)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), 12, 12)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setClipPath(path)
+        p.drawPixmap(0, 0, self.done)
 
 
 class SeekSlider(QSlider):
@@ -626,6 +856,8 @@ class Player(QMainWindow):
         self.img_queue, self.img_active = [], 0
         self.failed, self.closing = lib.load_pending(), False  # descargas sin terminar
         self.want_next, self.cover_asked, self.aid_asked = False, set(), set()
+        self.card, self.card_from = {}, None  # ficha abierta y cómo estaba todo antes de abrirla (para «Volver»)
+        self.news, self.news_ts, self.news_busy = {}, 0, False  # lo último de cada canal oficial de YouTube
         self.loading = False  # hay un episodio resolviéndose: VLC aún informa del estado del anterior
         self.was_max = False  # para volver de pantalla completa como estabas
         self.mini, self.mini_geo, self.normal_geo = False, None, None
@@ -649,6 +881,7 @@ class Player(QMainWindow):
         brand.setIcon(QIcon(self.avatar(self.st["color"])))
         brand.setIconSize(QSize(32, 32))
         brand.setCursor(Qt.CursorShape.PointingHandCursor)
+        brand.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # al abrir, el foco es del buscador
         bl.addWidget(brand)
         bl.addWidget(self.url)
         bl.addWidget(self._btn("Cargar", self.load, "Cargar la dirección o buscar (Enter)", "primary"))
@@ -677,10 +910,13 @@ class Player(QMainWindow):
         self.now.setTextFormat(Qt.TextFormat.PlainText)  # lleva títulos que vienen de la web: nunca como HTML
         self.now.setWordWrap(True)
         self.now.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.list = QListWidget()
+        self.list = EpisodeList()
+        self.list.painted.connect(self.load_thumbs, Qt.ConnectionType.QueuedConnection)
         self.list.setWordWrap(True)  # un título largo sigue en otra línea; sin barra horizontal
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.list.currentItemChanged.connect(self.follow_ep)
+        ListKeys(self.list, self.watching, lambda it: self.list_click(self.list.row(it)))
         self.list.itemClicked.connect(lambda it: self.list_click(self.list.row(it)))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.list_menu)
@@ -752,6 +988,8 @@ class Player(QMainWindow):
         self.schedtree.setAccessibleName("Horario")
         self.schedtree.itemDoubleClicked.connect(self.sched_open)
         self.tabs.addTab(self.schedtree, "Horario", "calendar", "Qué días salen los episodios (★ = las que estás viendo)")
+        for tree, fn in ((self.tree, self.tree_open), (self.dltree, self.dl_open), (self.bmtree, self.bm_open), (self.schedtree, self.sched_open)):
+            ListKeys(tree, self.watching, fn)
         self.side = QWidget()
         sl = QVBoxLayout(self.side)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -826,7 +1064,7 @@ class Player(QMainWindow):
         vl.setToolTip("Volumen")
         self.vol.setFixedWidth(90)
         group(vl, self.vol)
-        for cb, w in ((self.speed, 66), (self.quality, 100)):
+        for cb, w in ((self.speed, 66), (self.quality, 124)):
             cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(6)
             cb.setFixedWidth(w)
@@ -838,15 +1076,8 @@ class Player(QMainWindow):
         self.left_lay = ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
-        self.home = QListWidget()
-        self.home.setObjectName("home")
-        self.home.setViewMode(QListWidget.ViewMode.IconMode)
-        self.home.setMovement(QListWidget.Movement.Static)
-        self.home.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.home.setIconSize(QSize(150, 212))
-        self.home.setGridSize(QSize(176, 306))  # cabe un título de dos líneas + «Episodio N»
-        self.home.setWordWrap(True)
-        self.home.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.home = Tiles(300 / 212, 170)
+        self.home.setAccessibleName("Seguir viendo")
         self.home.itemClicked.connect(self.home_open)
         self.home.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.home.customContextMenuRequested.connect(self.home_menu)
@@ -869,8 +1100,12 @@ class Player(QMainWindow):
         self.stage.addWidget(self.build_catalog())
         self.ytdl = descargas_yt.Panel(self)
         self.stage.addWidget(self.ytdl)
+        self.stage.addWidget(self.build_news())
+        self.stage.addWidget(self.build_card())
+        for grid, fn in ((self.home, self.home_open), (self.cat, self.cat_open), (self.newslist, self.news_open)):
+            ListKeys(grid, self.watching, fn)
         self.stage.currentChanged.connect(self.sync_stage)
-        self.snow = snow.Snow(self.stage, lambda: self.st["snow"] and snow.season() and self.stage.currentWidget() is not self.video)
+        self.snow = snow.Snow(self.stage, lambda: self.st["snow"] and snow.season() and self.stage.currentWidget() not in (self.video, self.cardpage), self.solid)
         self.stage.currentChanged.connect(self.snow.sync)
         ll.addWidget(self.stage, 1)
         ll.insertWidget(0, self.now)
@@ -884,11 +1119,14 @@ class Player(QMainWindow):
         for b in (self.sec_home, self.sec_cat, self.sec_dl):
             b.setCheckable(True)
             b.setObjectName("section")
-        self.sec_yt = self._btn("YouTube oficial", self.show_yt, "Anime publicado por sus canales oficiales: elige una serie en la lista de la derecha")
+        self.sec_yt = self._btn("YouTube oficial", self.show_yt, "Lo último que han subido los canales oficiales de anime")
         self.sec_yt.setObjectName("section")
+        self.sec_yt.setCheckable(True)
         for b in (self.sec_home, self.sec_cat, self.sec_yt, self.sec_dl):
             sec.addWidget(b)
-        ll.insertWidget(1, self.sections)
+        self.ytdl.changed.connect(self.sync_ytdl)
+        self.sync_ytdl()
+        ll.insertWidget(0, self.sections)
         ll.addWidget(self.ctrl)
         self.sync_stage()
         self.split = split = QSplitter()
@@ -978,8 +1216,9 @@ class Player(QMainWindow):
                      ("Down", "↓", "Bajar el volumen", lambda: self.vol.setValue(self.vol.value() - 5)),
                      ("M", "M", "Silencio", lambda: self.player.audio_toggle_mute()),
                      ("+", "+", "Más velocidad", lambda: self.step_speed(1)), ("-", "-", "Menos velocidad", lambda: self.step_speed(-1)),
-                     ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir del minireproductor, de pantalla completa o del buscador", self.escape),
+                     ("F", "F", "Pantalla completa", self.fullscreen), ("Esc", "Esc", "Salir del minireproductor, de pantalla completa, de la ficha o del buscador", self.escape),
                      ("V", "V", "Minireproductor: solo el vídeo, siempre encima (arrastra para moverlo)", self.toggle_mini),
+                     *((f"Ctrl+{n + 1}", f"Ctrl + {n + 1}", f"Panel: {b.text()}", lambda n=n: self.open_tab(n)) for n, b in enumerate(self.tabs.group.buttons())),
                      ("Ctrl+L", "Ctrl + L", "Escribir en el buscador", self.focus_search), ("F1", "F1", "Ver estos atajos", self.show_keys))
         for seq, _, _, fn in self.keys:
             QShortcut(QKeySequence(seq), self, activated=fn)
@@ -1108,14 +1347,37 @@ class Player(QMainWindow):
             if self.cur is not None:
                 self.stage.setCurrentWidget(self.video)
             return
-        self.go = self.hold = False  # nada se queda sonando detrás de la portada
+        self.quiet()
+        self.stage.setCurrentWidget(self.home)
+
+    def quiet(self):
+        """Nada se queda sonando detrás de la portada."""
+        self.go = self.hold = False
         self.player.set_pause(1)
         self.player.audio_set_mute(False)
-        self.stage.setCurrentWidget(self.home)
+
+    def solid(self):
+        """Lo que se lee o se pulsa en la página: la nieve cae por detrás."""
+        page, out = self.stage.currentWidget(), QRegion()
+        for grid in (self.home, self.cat, self.newslist):
+            if grid.isVisibleTo(self.stage):
+                at = grid.viewport().mapTo(self.stage, QPoint(0, 0))
+                for r in grid.cards():
+                    out += r.intersected(grid.viewport().rect()).translated(at)
+        for kind in (QPushButton, QLabel, QLineEdit, QComboBox, QCheckBox, QPlainTextEdit, QProgressBar):
+            for w in page.findChildren(kind):
+                if w.isVisibleTo(self.stage):
+                    out += QRect(w.mapTo(self.stage, QPoint(0, 0)), w.size())
+        return out
+
+    def watching(self):
+        return self.stage.currentWidget() is self.video
 
     def sync_stage(self):
         page = self.stage.currentWidget()
         browsing = page is not self.video
+        if not browsing and self.url.hasFocus():
+            self.setFocus()  # al irse la rejilla, Qt pasa el foco al buscador y las teclas del reproductor se escribirían ahí
         if browsing and self.mini:
             self.toggle_mini()
         self.ctrl.setVisible(not browsing and not self.only_video())
@@ -1124,10 +1386,30 @@ class Player(QMainWindow):
             self.sec_home.setChecked(page is self.home)
             self.sec_cat.setChecked(page is self.catpage)
             self.sec_dl.setChecked(page is self.ytdl)
+            self.sec_yt.setChecked(page is self.newspage)
+        card = page is self.cardpage
+        self.dock_list(card)
+        if self.side.parentWidget() and not self.only_video():  # la ficha ya lleva el título y los episodios: el panel le quitaría el sitio
+            self.now.setVisible(not card and page is not self.newspage)  # YouTube lleva su título junto a los botones
+            self.side_btn.setVisible(not card)
+            self.sync_side()
         if browsing:
-            self.now.setText("Seguimos donde lo dejaste" if page is self.home else "Descargar vídeos" if page is self.ytdl else "Catálogo de anime")
+            self.now.setText({self.home: "Seguimos donde lo dejaste", self.ytdl: "Descargar vídeos", self.newspage: "Lo último en YouTube oficial"}.get(page, "Catálogo de anime"))
         else:
             self.update_now()
+
+    def sync_side(self):
+        """El panel deja su sitio en la ficha y, si solo diría «Aquí aparecerán los episodios», en las páginas para explorar."""
+        page = self.stage.currentWidget()
+        idle = page in (self.catpage, self.newspage, self.ytdl) and self.tabs.stack.currentWidget() is self.eppanel and not self.eps and not self.search
+        self.side.setVisible(self.side_on and not self.only_video() and page is not self.cardpage and not idle)
+
+    def open_tab(self, n):
+        if self.only_video() or self.stage.currentWidget() is self.cardpage:
+            return
+        self.side_on = True
+        self.tabs.setCurrentWidget(self.tabs.stack.widget(n))
+        self.sync_side()
 
     def escape(self):
         if self.url.hasFocus() or self.sbox.hasFocus():
@@ -1136,8 +1418,16 @@ class Player(QMainWindow):
             self.toggle_mini()
         elif self.fs:
             self.fullscreen()
+        elif self.stage.currentWidget() is self.cardpage:
+            self.card_back()
         elif self.isFullScreen():
             self.showNormal()
+
+    def keyPressEvent(self, e):
+        b = self.focusWidget()
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and isinstance(b, QPushButton):
+            return b.click()
+        super().keyPressEvent(e)
 
     def focus_search(self):
         if self.mini:
@@ -1161,7 +1451,9 @@ class Player(QMainWindow):
 
     def toggle_side(self):
         show = self.side_on = not self.side.isVisible()
-        self.side.setVisible(show)
+        if show and not self.eps and self.stage.currentWidget() is not self.home:
+            self.tabs.setCurrentWidget(self.tree)  # sin serie abierta, algo que enseñar
+        self.sync_side()
         self.side_btn.setToolTip("Ocultar el panel lateral" if show else "Mostrar el panel lateral (lista, recientes, descargas)")
 
     def showEvent(self, e):
@@ -1182,7 +1474,7 @@ class Player(QMainWindow):
             b.setAccessibleDescription(f"Tecla: {key[1]}")
         if name:
             b.setObjectName(name)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # con el tabulador, no con un clic: Espacio sigue siendo la pausa
         b.clicked.connect(lambda: fn())
         return b
 
@@ -1228,26 +1520,403 @@ class Player(QMainWindow):
         j.finished.connect(lambda: self.jobs.discard(j))
         j.start()
 
-    def load(self):
+    def load(self, card=False):
         text = self.url.text().strip()
         if text:
             self.source = text
             self.status.showMessage("Cargando metadatos…")
-            self.fetch_list(S.load, self.st, text)
+            self.fetch_list(S.load, self.st, text, card=card)
+
+    # --- YouTube oficial: lo último de sus canales ---
+    def build_news(self):
+        self.newspage = QWidget()
+        v = QVBoxLayout(self.newspage)
+        v.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        head = QLabel("Lo último en YouTube oficial")
+        head.setObjectName("now")
+        head.setWordWrap(True)
+        row.addWidget(head, 1)
+        row.addWidget(self._btn("Ver series", self.show_yt_series, "Todas las series de estos canales, en la lista de la derecha", icon="episodes"))
+        self.news_btn = self._btn("Actualizar", self.load_news, "Volver a mirar los canales", icon="refresh")
+        row.addWidget(self.news_btn)
+        v.addLayout(row)
+        self.news_note = QLabel()
+        self.news_note.setObjectName("notice")
+        self.news_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.news_note.setWordWrap(True)
+        self.news_note.hide()
+        v.addWidget(self.news_note)
+        self.newslist = Tiles(180 / 320, 210)
+        self.newslist.setAccessibleName("Lo último en YouTube oficial")
+        self.newslist.itemClicked.connect(self.news_open)
+        v.addWidget(self.newslist, 1)
+        return self.newspage
+
+    def drop_results(self):
+        """Al ir a otra página, los resultados de la búsqueda anterior dejan sitio."""
+        if self.eps and self.eps[0].get("open"):
+            self.eps, self.search = [], None
+            self.url.clear()
+            self.status.clearMessage()
+            self.sbox.hide()
+            self.fill_list()
 
     def show_yt(self):
-        self.url.setText("yt:")
-        self.side.show()
-        self.side_on = True
-        self.load()
+        self.drop_results()
+        if self.stage.currentWidget() is self.video:
+            self.quiet()
+        self.stage.setCurrentWidget(self.newspage)
+        self.sync_stage()
+        if time.time() - self.news_ts > 1800:  # media hora de caché, también si falló: insistir es lo que hace que YouTube limite
+            self.load_news()
 
-    def fetch_list(self, fn, *args):
-        """Carga o búsqueda: si mientras tanto se pide otra, la respuesta vieja (o su error) se descarta."""
+    def load_news(self):
+        if self.news_busy:
+            return
+        self.news_busy, self.news_ts = True, time.time()
+        self.news_btn.setEnabled(False)
+        self.fill_news()
+        self.run(S.yt_latest, self.got_news, self.st, bad=lambda m: self.got_news(({}, {c: m for c in S.YT_CHANNELS})))
+
+    def got_news(self, res):
+        good, bad = res
+        self.news_busy = False
+        self.news_btn.setEnabled(True)
+        self.news.update(good)  # un canal que falla conserva lo que ya se sabía de él
+        why = {}
+        for cid, msg in bad.items():
+            why.setdefault(msg, []).append(S.YT_CHANNELS[cid])
+        self.news_note.setText("\n".join(f"{', '.join(names)}: {msg[:200]}" for msg, names in why.items()))
+        self.news_note.setVisible(bool(bad))
+        self.fill_news()
+
+    def fill_news(self):
+        keep = self.newslist.verticalScrollBar().value()
+        self.newslist.clear()
+        for e, cid in sorted(((e, cid) for cid, items in self.news.items() for e in items), key=lambda x: -x[0]["ts"]):
+            img = self.thumb({"html": e["url"], "cover": e["cover"]})
+            it = QListWidgetItem(self.icon(img, size=(320, 180)), f"{e['show']}\n{'  ·  '.join(x for x in (e['label'], self.ago(e['ts'])) if x)}")
+            it.setData(Tiles.TILE, {"tag": e["label"], "line": " · ".join(x for x in (self.ago(e["ts"]), S.YT_CHANNELS.get(cid, "")) if x)})
+            it.setData(Qt.ItemDataRole.UserRole, {**e, "cover": img})
+            it.setToolTip(f"<p>{html.escape(e['title'])}<br>{html.escape(S.YT_CHANNELS.get(cid, ''))}</p>")
+            self.newslist.addItem(it)
+        if not self.newslist.count():
+            self.placeholder(self.newslist, "Mirando qué hay de nuevo…" if self.news_busy else "No hay nada que enseñar ahora mismo.")
+        self.newslist.doItemsLayout()
+        self.newslist.verticalScrollBar().setValue(keep)
+
+    @staticmethod
+    def ago(ts):
+        """«hoy», «ayer», «hace 3 semanas»… Por días: YouTube no siempre da la hora."""
+        if not ts:
+            return ""
+        n = (date.today() - date.fromtimestamp(ts)).days
+        if n < 2:
+            return "ayer" if n == 1 else "hoy"
+        n, one, many = next((n // d, one, many) for d, one, many in ((365, "año", "años"), (30, "mes", "meses"), (7, "semana", "semanas"), (1, "día", "días")) if n >= d)
+        return f"hace\u00a0{n}\u00a0{one if n == 1 else many}"  # sin partirse entre dos líneas
+
+    def news_open(self, it):
+        if e := it.data(Qt.ItemDataRole.UserRole):
+            self.want, self.want_next, self.go = None, False, True
+            self.url.setText(e["url"])
+            self.load()
+
+    # --- Ficha de una serie ---
+    def build_card(self):
+        self.cardpage = Backdrop()
+        self.cardpage.setObjectName("card")
+        self.cardpage.resized.connect(self.fit_card)
+        v = QVBoxLayout(self.cardpage)
+        v.setContentsMargins(18, 14, 8, 8)
+        v.addWidget(self._btn("‹  Volver", self.card_back, "Volver a donde estabas (Esc)"), 0, Qt.AlignmentFlag.AlignLeft)
+        self.card_scroll = QScrollArea()
+        self.card_scroll.setWidgetResizable(True)
+        self.card_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.card_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        v.addWidget(self.card_scroll, 1)
+        body = QWidget()
+        body.setObjectName("cardbody")
+        self.card_scroll.setWidget(body)
+        self.card_scroll.viewport().setObjectName("cardplain")
+        self.card_lay = bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 6, 10, 10)
+        bv.setSpacing(12)
+        top = QHBoxLayout()
+        top.setSpacing(24)
+        self.card_img = QLabel()
+        self.card_img.setObjectName("cardcover")
+        self.card_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(self.card_img, 0, Qt.AlignmentFlag.AlignTop)
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        self.card_title, self.card_meta, self.card_genres, self.card_text, self.card_head = (QLabel() for _ in range(5))
+        for lb, name in ((self.card_title, "cardtitle"), (self.card_meta, "cardmeta"), (self.card_genres, "cardgenres"), (self.card_text, "cardtext"), (self.card_head, "cardhead")):
+            lb.setObjectName(name)
+            lb.setTextFormat(Qt.TextFormat.PlainText)  # todo viene de la web
+            lb.setWordWrap(True)
+        self.card_text.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.card_more = self._btn("Leer más", self.card_unfold, name="section")
+        self.card_more.setStyleSheet("padding:4px 0;background:transparent")
+        for lb in (self.card_title, self.card_text):
+            lb.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        buttons = QWidget()
+        buttons.setObjectName("cardplain")
+        bl = FlowLayout()
+        buttons.setLayout(bl)
+        bl.setContentsMargins(0, 0, 0, 0)
+        self.card_play = self._btn("Ver episodio 1", self.card_watch, name="primary")
+        self.card_bm = self._btn("Añadir a la lista", self.card_mark, "Guardar la serie en Marcadores", icon="bookmark")
+        bl.addWidget(self.card_play)
+        bl.addWidget(self.card_bm)
+        for w in (self.card_title, self.card_meta, self.card_genres, buttons, self.card_text):
+            right.addWidget(w)
+        right.addWidget(self.card_more, 0, Qt.AlignmentFlag.AlignLeft)
+        right.addStretch(1)
+        top.addLayout(right, 1)
+        bv.addLayout(top)
+        bv.addWidget(self.card_head)
+        bv.addStretch(1)
+        return self.cardpage
+
+    def dock_list(self, on):
+        """La lista de episodios es una sola: en la ficha va debajo de los datos, en columnas; si no, en el panel."""
+        if on == (self.list.parentWidget() is not self.eppanel):
+            return
+        self.list.setFlow(QListWidget.Flow.LeftToRight if on else QListWidget.Flow.TopToBottom)
+        self.list.setWrapping(on)
+        self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if on else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust if on else QListWidget.ResizeMode.Fixed)
+        if on:
+            self.card_lay.insertWidget(2, self.list)
+            self.fit_card()
+        else:
+            self.list.setGridSize(QSize())
+            for k in range(self.list.count()):
+                self.list.item(k).setSizeHint(QSize())
+            self.list.setMinimumHeight(0)
+            self.list.setMaximumHeight(16777215)
+            self.eppanel.layout().addWidget(self.list, 1)
+        self.list.show()
+
+    def open_card(self, url, title, cover="", synopsis=""):
+        """La ficha de una serie, sin reproducir nada. Se abre ya con lo que se sabe; episodios y datos llegan después."""
+        self.want, self.want_next = None, False
+        if S.is_yt(url) and "list=" not in url:  # un vídeo suelto no es una serie
+            self.url.setText(url)
+            return self.load()
+        page, focus = self.stage.currentWidget(), self.focusWidget()
+        if page is self.video:
+            self.quiet()
+        if page is not self.cardpage:
+            self.card_from = {"page": page, "focus": focus, "eps": self.eps, "search": self.search, "source": self.source, "url": self.url.text(), "tab": self.tabs.stack.currentWidget(),
+                              "scroll": [(w, w.verticalScrollBar().value()) for w in (self.list, self.cat, self.newslist, self.home)]}
+        self.card = {"url": url, "title": title, "cover": cover, "synopsis": synopsis, "state": "loading"}
+        self.eps = []  # los de la serie anterior no son de esta ficha
+        self.fill_list()
+        self.stage.setCurrentWidget(self.cardpage)
+        if isinstance(focus, Tiles):  # se llegó con el teclado: se sigue con él
+            self.card["keyed"] = True
+            self.card_play.setFocus(Qt.FocusReason.TabFocusReason)
+        else:
+            self.setFocus()  # el buscador suelta el teclado: Esc vuelve
+        self.card_scroll.verticalScrollBar().setValue(0)
+        self.card_photo(cover)
+        self.fill_card()
+        self.url.setText(url)
+        self.load(card=True)
+
+    def card_loaded(self, eps):
+        if not eps or eps[0].get("open"):  # no era una serie: se enseña lo que haya, como siempre
+            self.leave_card()
+            return self.loaded(eps)
+        c = self.card
+        self.loaded(eps, card=True)
+        c.update({k: v for k, v in getattr(eps, "info", {}).items() if v}, state="")
+        if not c["cover"] and eps[0].get("cover"):
+            c["cover"] = eps[0]["cover"]
+            self.card_photo(c["cover"])
+        self.fill_card()
+        if not (c.get("synopsis") and c.get("genres")):  # AnimeAV1 ya lo trae todo
+            self.run(S.anilist_info, lambda info: self.card_extra(c, info), self.st, c["title"], bad=lambda m: None)
+
+    def card_extra(self, c, info):
+        if c is not self.card or not info:
+            return
+        yt = S.is_yt(c["url"])  # allí la portada es una captura y la descripción, publicidad del canal
+        c.update({k: v for k, v in info.items() if v and (yt or not c.get(k))})
+        if yt and info.get("cover"):
+            self.card_photo(info["cover"])
+        self.fill_card()
+
+    def card_photo(self, url):
+        """La portada de la ficha, a su tamaño real (las de las listas están recortadas). Si no llega, se queda la que hubiera."""
+        ready = self.covers.get(url)
+        if not url or ready and not ready.isNull():
+            self.set_card_photo(ready.pixmap(QSize(320, 300)) if url else QPixmap())
+        elif self.card.get("photo") is None:
+            self.set_card_photo(QPixmap())
+        if url:
+            self.run(S.fetch_image, lambda data, c=self.card: c is self.card and not (pm := self.photo(data)).isNull() and self.set_card_photo(pm), self.st, url, bad=lambda m: None)
+
+    def set_card_photo(self, pm):
+        self.card["photo"] = None if pm.isNull() else pm
+        self.cardpage.set_image(pm)
+        self.fit_card()
+
+    def fit_card(self):
+        """Portada y columnas de episodios según el ancho; la lista mide lo que ocupa, así que solo se desplaza la ficha."""
+        width, pm = self.cardpage.width(), self.card.get("photo")
+        wide = pm is not None and pm.width() > pm.height()
+        w = (320 if wide else 230) if width >= 860 else 240 if wide else 160
+        h = w * 9 // 16 if wide else w * 17 // 12
+        self.card_img.setFixedSize(w, h)
+        if pm is None:
+            self.card_img.setPixmap(QPixmap())
+            self.card_img.setText("Sin portada")
+        else:
+            r = self.card_img.devicePixelRatioF()
+            big = pm.scaled(int(w * r), int(h * r), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            out = QPixmap(int(w * r), int(h * r))
+            out.fill(Qt.GlobalColor.transparent)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(out.rect()), 12 * r, 12 * r)
+            p = QPainter(out)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setClipPath(path)
+            p.drawPixmap((out.width() - big.width()) // 2, (out.height() - big.height()) // 2, big)
+            p.end()
+            out.setDevicePixelRatio(r)
+            self.card_img.setPixmap(out)
+        room = QRect(0, 0, max(width - w - 24 - 48, 100), 10**6)
+        self.card_text.ensurePolished()
+        fm, text = self.card_text.fontMetrics(), self.card_text.text()
+        need, limit = fm.boundingRect(room, Qt.TextFlag.TextWordWrap, text).height(), fm.lineSpacing() * (9 if width >= 860 else 5)
+        cut = need > limit + fm.lineSpacing()  # un resumen largo se pliega: los episodios quedan a la vista
+        self.card_text.setMaximumHeight(limit if cut and not self.card.get("open") else 16777215)
+        self.card_more.setVisible(cut)
+        self.card_more.setText("Leer menos" if self.card.get("open") else "Leer más")
+        if self.list.parentWidget() is not self.eppanel:
+            self.list.setVisible(bool(self.eps))
+            room = width - 48
+            cols, tall = max(room // 300, 1), 74 if self.list.iconSize().width() > 60 else 56
+            cell = QSize(room // cols - 1, tall)
+            self.list.setGridSize(cell)
+            for k in range(self.list.count()):  # que cada uno llene su hueco
+                self.list.item(k).setSizeHint(cell - QSize(8, 6))
+            self.list.setFixedHeight((self.list.count() + cols - 1) // cols * tall + 6)
+
+    def follow_ep(self, it, _=None):
+        """En la ficha se desplaza la página, no la lista: que el episodio elegido con las flechas se vea."""
+        if it and self.list.hasFocus() and self.stage.currentWidget() is self.cardpage:
+            at = self.list.viewport().mapTo(self.card_scroll.widget(), self.list.visualItemRect(it).center())
+            self.card_scroll.ensureVisible(at.x(), at.y(), 0, 60)
+
+    def card_unfold(self):
+        self.card["open"] = not self.card.get("open")
+        self.fit_card()
+
+    @staticmethod
+    def ep_no(ep):
+        """El número de un episodio según su título; None si no lo dice."""
+        return S.ep_number(ep["title"]) if S.is_yt(ep.get("html")) else int(m[1]) if (m := re.search(r"(\d+)\D*$", ep["title"])) else None
+
+    def fill_card(self):
+        c, n = self.card, len(self.eps)
+        self.card_title.setText(c["title"])
+        meta = [c.get("year"), c.get("status"), f"★ {c['score']:.1f}".replace(".", ",") if c.get("score") else "", f"{n} episodio{'' if n == 1 else 's'}" if n else ""]
+        self.card_meta.setText("   ·   ".join(x for x in meta if x))
+        self.card_meta.setVisible(any(meta))
+        self.card_genres.setText("  ·  ".join(c.get("genres") or []))
+        self.card_genres.setVisible(bool(c.get("genres")))
+        text = (c.get("synopsis") or "").strip()
+        self.card_text.setText(text or ("" if c["state"] else "Esta serie no trae resumen."))
+        entries = [self._entry(e) or {} for e in self.eps]
+        seen, started = sum(bool(e.get("seen")) for e in entries), any(entries)
+        self.card_head.setText({"loading": "Cargando los episodios…", "failed": "No se han podido cargar los episodios"}.get(c["state"]) or f"Episodios   ·   {seen} de {n} vistos" if n or c["state"] else "")
+        self.card_play.setEnabled(c["state"] != "loading")
+        if self.card_play.isEnabled() and self.card_bm.hasFocus() and self.card.pop('keyed', False):  # apagado mientras cargaba, el foco había pasado al siguiente
+            self.card_play.setFocus(Qt.FocusReason.TabFocusReason)
+        if c["state"] == "failed":
+            self.card_play.setText("Reintentar")
+        else:
+            no = self.ep_no(self.eps[self.resume_at[0] if self.resume_at else 0]) if n else 1
+            if self.resume_at and started:
+                self.card_play.setText(f"▶  Continuar por el {no}" if no is not None else "▶  Continuar")
+            else:
+                self.card_play.setText(f"▶  Ver episodio {no}" if no is not None else "▶  Ver")
+        self.card_play.setAccessibleName(self.card_play.text().strip("▶ "))
+        hit = bm.find(self.bm, c["url"])
+        self.card_bm.setText(f" En «{(hit[0] or ('Marcadores',))[-1]}»".replace("&", "&&") if hit else " Añadir a la lista")
+        self.fit_card()
+
+    def card_watch(self):
+        if self.card["state"] == "failed":
+            return self.open_card(self.card["url"], self.card["title"], self.card["cover"], self.card["synopsis"])
+        if self.eps:
+            i, ms = self.resume_at or (0, 0)  # todo visto: desde el principio
+            self.go = True
+            self.play(i, seek=ms)
+
+    def card_mark(self):
+        c, m = self.card, QMenu(self)
+        for p in bm.paths(self.bm):
+            m.addAction("/".join(p), lambda _=False, p=p: self.bm_add(p, c["title"], c["url"], c["cover"]))
+        if bm.find(self.bm, c["url"]):
+            m.addSeparator()
+            m.addAction("Quitar de la lista", lambda _=False: (bm.remove(self.bm, c["url"]), self.bm_save()))
+        m.exec(self.card_bm.mapToGlobal(QPoint(0, self.card_bm.height() + 4)))
+
+    def leave_card(self):
+        """Se pide otra cosa desde la ficha: fuera de ella, con el panel a la vista."""
+        if self.stage.currentWidget() is self.cardpage:
+            self.stage.setCurrentWidget(self.card_from["page"])
+
+    def card_back(self):
+        """Todo como estaba antes de abrir la ficha: página, búsqueda, lista y posición."""
+        b = self.card_from
+        self.loads += 1  # lo que aún estuviera cargando ya no interesa
+        self.show_notice("")
+        self.status.clearMessage()
+        self.eps, self.search, self.source = b["eps"], b["search"], b["source"]
+        self.url.setText(b["url"])
+        self.sbox.setVisible(bool(self.search))
+        self.leave_card()
+        self.fill_list()
+        self.tabs.setCurrentWidget(b["tab"])
+        self.sync_side()
+        if isinstance(b["focus"], Tiles):
+            b["focus"].setFocus(Qt.FocusReason.TabFocusReason)
+
+        def scroll():
+            for w, y in b["scroll"]:
+                w.doItemsLayout()
+                w.verticalScrollBar().setValue(y)
+        scroll()
+        QTimer.singleShot(0, scroll)  # otra vez cuando el panel ya ha recuperado su ancho
+
+    def show_yt_series(self):
+        self.url.setText("yt:")
+        self.load()
+        self.url.clear()
+
+    def fetch_list(self, fn, *args, card=False):
+        """Carga o búsqueda: si mientras tanto se pide otra, la respuesta vieja (o su error) se descarta. `card`: es para la ficha, no para reproducir."""
         self.loads += 1
         n = self.loads
         self.show_notice("")
-        self.run(fn, lambda eps: n == self.loads and self.loaded(eps), *args,
-                 bad=lambda m: n == self.loads and self.show_notice(m.removeprefix("ValueError: ").removeprefix("Blocked: ")))
+        if not card:
+            self.leave_card()
+
+        def failed(m):
+            if n == self.loads:
+                self.go = False  # lo siguiente que se abra no arranca solo por esto
+                self.show_notice(m.removeprefix("ValueError: ").removeprefix("Blocked: "))
+                if card:
+                    self.card["state"] = "failed"
+                    self.fill_card()
+        self.run(fn, lambda eps: n == self.loads and (self.card_loaded if card else self.loaded)(eps), *args, bad=failed)
 
     def show_notice(self, text):
         self.notice.setText(text)
@@ -1255,7 +1924,7 @@ class Player(QMainWindow):
         if text:
             self.status.clearMessage()  # ya no se está cargando
 
-    def loaded(self, eps):
+    def loaded(self, eps, card=False):
         self.eps = eps
         self.search = getattr(eps, "search", None)
         self.sbox.setVisible(bool(self.search))
@@ -1264,8 +1933,11 @@ class Player(QMainWindow):
             self.st["search_site"] = f"{u.scheme}://{u.netloc}/"
         self.fill_list()
         self.tabs.setCurrentWidget(self.eppanel)
+        if self.search or eps and eps[0].get("open"):  # los resultados solo están en el panel
+            self.side_on = True
+        self.sync_side()
         self.status.showMessage(f"{len(eps)} resultados" if eps and eps[0].get("open") else f"{len(eps)} episodios" if eps else "Usa el buscador de la derecha")
-        if eps and eps[0].get("open"):  # resultados de búsqueda: el usuario elige la serie
+        if card or eps and eps[0].get("open"):  # ficha o resultados de búsqueda: elige el usuario
             return
         idx = next((n for n, e in enumerate(eps) if self.want and e.get("html") == self.want), None)
         if idx is not None and self.want_next and (self._entry(eps[idx]) or {}).get("seen") and idx + 1 < len(eps):
@@ -1304,8 +1976,8 @@ class Player(QMainWindow):
         if not 0 <= i < len(self.eps):
             return
         if self.eps[i].get("open"):  # resultado de búsqueda -> cargar los episodios de esa serie
-            self.url.setText(self.eps[i]["open"])
-            return self.load()
+            e = self.eps[i]
+            return self.open_card(e["open"], e["title"], e.get("cover") or "", e.get("synopsis") or "")
         prev, new = self.cur, self.eps[i]
         if prev is not None and prev is not new and self.cur_seen and self.st["del_episode"]:
             self.drop(prev)
@@ -1360,6 +2032,7 @@ class Player(QMainWindow):
 
     def list_click(self, r):
         if not (self.loading and r == self.i and self.on_list()):  # doble clic: el segundo no vuelve a resolver
+            self.go = self.go or self.stage.currentWidget() is self.cardpage
             self.play(r)
 
     def goto_ep(self):
@@ -1586,15 +2259,29 @@ class Player(QMainWindow):
         out = {}
         for r in rows:
             url = self.series_of(r[2])
-            out.setdefault(aid.get(url, url), []).append(r)
+            out.setdefault(url if self.loose_name(r[1], r[2]) else aid.get(url, url), []).append(r)  # dos episodios sueltos son la misma serie, no el mismo vídeo
         for g in out.values():  # a igual fecha, el nombre limpio antes que «X Episodio 1 Sub Español»
             g.sort(key=lambda r: (-r[2].get("ts", 0), len(r[1])))
         return list(out.values())
 
+    def home_groups(self):
+        """groups(), pero los episodios sueltos de YouTube de una misma serie comparten tarjeta. En Recientes sigue cada uno con su minuto."""
+        out = {}
+        for n, g in enumerate(self.groups()):
+            out.setdefault(self.loose_name(g[0][1], g[0][2]) or n, []).extend(g)
+        return list(out.values())
+
+    def loose_name(self, show, sh):
+        """La serie de un episodio suelto de YouTube (el historial lo guarda con el título del vídeo), o ""."""
+        name, label = S._yt_name(show) if S.is_yt(sh["url"]) and "list=" not in self.series_of(sh) else ("", "")
+        return name if label.startswith("Episodio") else ""
+
     def fill_home(self):
+        at, y = self.home.currentItem(), self.home.verticalScrollBar().value()
+        at = at and at.data(Qt.ItemDataRole.UserRole)
         self.home.clear()
         ents = lib.entries()
-        groups = self.groups()
+        groups = self.home_groups()
         for g in groups:
             for _, show, sh in g:
                 name = re.sub(r"\s+Episodio\s+\d+.*$", "", show)
@@ -1611,15 +2298,12 @@ class Player(QMainWindow):
             cover, show_name = sh.get("cover") or "", re.sub(r"\s+Episodio\s+\d+.*$", "", show)  # nombres guardados por versiones anteriores
             n = self.ep_label(sh)
             new = self.new_episodes(g)
-            icon = self.with_progress(self.icon(cover, blank=True), sh["eps"].get(sh["url"], {}))
-            if new:
-                icon = self.with_badge(icon, f"+{new} nuevo{'s' if new > 1 else ''}")
-            if self.downloaded(sh, ents):
-                icon = self.with_badge(icon, "⬇ Descargado", bottom=True)
-            it = QListWidgetItem(icon, (show_name if len(show_name) <= 40 else show_name[:39] + "…") + (f"\n{n}" if n else ""))
+            show_name = self.loose_name(show, sh) or show_name
+            e = sh["eps"].get(sh["url"], {})
+            it = QListWidgetItem(self.icon(cover), show_name + (f"\n{n}" if n else ""))
+            it.setData(Tiles.TILE, {"frac": 1 if e.get("seen") else min(e.get("ms", 0) / e["len"], 1) if e.get("len") else 0,
+                                    "badge": f"+{new} nuevo{'s' if new > 1 else ''}" if new else "", "local": bool(self.downloaded(sh, ents))})
             it.setData(Qt.ItemDataRole.UserRole, (host, show))
-            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
-            it.setSizeHint(QSize(172, 302))  # sin esto Qt corta el «Episodio N» cuando el título ocupa dos líneas
             extra = f"<br>{new} sin ver ya emitido{'s' if new > 1 else ''}" if new else ""
             it.setToolTip(f"<p>{html.escape(show_name)}{extra}</p>")  # los tooltips interpretan HTML
             self.home.addItem(it)
@@ -1629,11 +2313,15 @@ class Player(QMainWindow):
         known = {show for g in groups for _, _, sh in g for show in self.downloaded(sh, ents).values()}
         only = sorted({e["show"] for e in ents.values()} - known)
         for show in only:
-            it = QListWidgetItem(self.with_badge(self.icon("", blank=True), "⬇ Descargado", bottom=True), f"{show}\nEn tu PC")
+            it = QListWidgetItem(f"{show}\nEn tu PC")
             it.setData(Qt.ItemDataRole.UserRole, ("", show))
-            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
-            it.setSizeHint(QSize(172, 302))
+            it.setData(Tiles.TILE, {"local": True})
             self.home.addItem(it)
+        for k in range(self.home.count()):  # se rellena con cada portada que llega: que no pierda el sitio
+            if at and self.home.item(k).data(Qt.ItemDataRole.UserRole) == at:
+                self.home.setCurrentRow(k)
+        self.home.doItemsLayout()
+        self.home.verticalScrollBar().setValue(y)
         self.empty.setVisible(not groups and not only)
 
     @staticmethod
@@ -1642,19 +2330,6 @@ class Player(QMainWindow):
         yt = S.is_yt(sh["url"])
         n = S.ep_number(sh["eps"].get(sh["url"], {}).get("title", "")) if yt else (m := re.search(r"(\d+)/?$", sh["url"])) and m[1]
         return f"Episodio {n}" if n else ""
-
-    @staticmethod
-    def with_progress(icon, e):
-        done = 1 if e.get("seen") else min(e.get("ms", 0) / e["len"], 1) if e.get("len") else 0
-        if not done:
-            return icon
-        pm = icon.pixmap(QSize(150, 212))
-        p, h = QPainter(pm), max(pm.height() // 42, 4)
-        w, hh = int(pm.width() / pm.devicePixelRatio()), int(pm.height() / pm.devicePixelRatio())
-        p.fillRect(0, hh - h, w, h, QColor(0, 0, 0, 160))
-        p.fillRect(0, hh - h, int(w * done), h, QColor("#" + COLOR[2]))
-        p.end()
-        return QIcon(pm)
 
     # --- Catálogo ---
     GENRES = (("Todos los géneros", ""), ("Acción", "accion"), ("Aventura", "aventura"), ("Comedia", "comedia"), ("Drama", "drama"), ("Fantasía", "fantasia"),
@@ -1673,23 +2348,20 @@ class Player(QMainWindow):
         self.cat_search.setPlaceholderText("Buscar en el catálogo…")
         self.cat_search.setAccessibleName("Buscar en el catálogo")
         self.cat_search.returnPressed.connect(self.reload_catalog)
-        row.addWidget(self.cat_search, 1)
+        row.addWidget(self.cat_search, 2)
         self.cat_genre, self.cat_order = QComboBox(), QComboBox()
         for box, options, name in ((self.cat_genre, self.GENRES, "Género"), (self.cat_order, self.ORDERS, "Orden")):
             for text, value in options:
                 box.addItem(text, value)
             box.setAccessibleName(name)
             box.activated.connect(lambda _: self.reload_catalog())
-            row.addWidget(box)
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # en estrecho encogen ellos y no el buscador
+            box.setMinimumContentsLength(6)
+            box.view().setMinimumWidth(190)
+            box.setMaximumWidth(190)
+            row.addWidget(box, 1)
         v.addLayout(row)
-        self.cat = QListWidget()
-        self.cat.setObjectName("home")
-        self.cat.setViewMode(QListWidget.ViewMode.IconMode)
-        self.cat.setMovement(QListWidget.Movement.Static)
-        self.cat.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.cat.setIconSize(QSize(150, 212))
-        self.cat.setGridSize(QSize(176, 286))
-        self.cat.setWordWrap(True)
+        self.cat = Tiles(300 / 212, 170, line=False)
         self.cat.setAccessibleName("Catálogo")
         self.cat.itemClicked.connect(self.cat_open)
         self.cat.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1707,6 +2379,7 @@ class Player(QMainWindow):
             self.more_catalog()
 
     def show_catalog(self):
+        self.drop_results()
         if self.stage.currentWidget() is self.video:
             self.go = self.hold = False
             self.player.set_pause(1)
@@ -1714,6 +2387,10 @@ class Player(QMainWindow):
         self.sync_stage()
         if not self.cat_page:
             self.reload_catalog()
+
+    def sync_ytdl(self):
+        """«Descargar vídeos» solo está en el menú si se ha descargado (desde Ajustes)."""
+        self.sec_dl.setVisible(descargas_yt.engine().is_file())
 
     def show_ytdl(self):
         if self.stage.currentWidget() is self.video:
@@ -1748,10 +2425,9 @@ class Player(QMainWindow):
         items, self.cat_pages = res
         self.cat_page = page
         for e in items:
-            it = QListWidgetItem(self.icon(e["cover"], True), e["title"])
+            it = QListWidgetItem(self.icon(e["cover"]), e["title"])
             it.setData(Qt.ItemDataRole.UserRole, e)
-            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
-            it.setSizeHint(QSize(172, 282))
+            it.setData(Tiles.TILE, {})
             synopsis = e["synopsis"].strip()
             it.setToolTip(f"<p><b>{html.escape(e['title'])}</b></p><p>{html.escape(synopsis[:400])}{'…' if len(synopsis) > 400 else ''}</p>")
             self.cat.addItem(it)
@@ -1764,9 +2440,7 @@ class Player(QMainWindow):
 
     def cat_open(self, it):
         if e := it.data(Qt.ItemDataRole.UserRole):
-            self.want, self.want_next = None, False
-            self.url.setText(e["url"])
-            self.load()
+            self.open_card(e["url"], e["title"], e["cover"], e["synopsis"])
 
     def cat_menu(self, pos):
         it = self.cat.itemAt(pos)
@@ -1829,9 +2503,10 @@ class Player(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
-        self.side.show()
+        self.leave_card()
         self.side_on = True
         self.tabs.setCurrentWidget(self.schedtree)
+        self.sync_side()
 
     def fill_sched(self):
         self.schedtree.clear()
@@ -1863,9 +2538,8 @@ class Player(QMainWindow):
     def sched_open(self, it):
         slug = it.data(0, Qt.ItemDataRole.UserRole)
         if slug:
-            self.want, self.want_next = None, False
-            self.url.setText(f"https://animeav1.com/media/{slug}")
-            self.load()
+            e = self.sched[slug]
+            self.open_card(f"https://animeav1.com/media/{slug}", e["title"], e.get("cover") or "")
 
     def new_episodes(self, group):
         """Cuántos episodios emitidos quedan por delante del último visto, en series que aún están en emisión."""
@@ -1874,23 +2548,6 @@ class Player(QMainWindow):
                      next((self.airing[sh["aid"]] for _, _, sh in group if sh.get("aid") in self.airing), 0))
         seen = [int(n[1]) for _, _, sh in group for url, e in sh["eps"].items() if e.get("seen") and not S.is_yt(url) and (n := re.search(r"(\d+)/?$", url))]
         return max(aired - max(seen), 0) if aired and seen else 0
-
-    @staticmethod
-    def with_badge(icon, text, bottom=False):
-        pm = icon.pixmap(QSize(150, 212))
-        w = pm.width() / pm.devicePixelRatio()
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        h = pm.height() / pm.devicePixelRatio()
-        box = QRect(6 if bottom else int(w) - p.fontMetrics().horizontalAdvance(text) - 20, int(h) - 30 if bottom else 6, p.fontMetrics().horizontalAdvance(text) + 14, 20)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#1f8a4c" if bottom else "#" + COLOR[0]))
-        p.drawRoundedRect(box, 10, 10)
-        p.setPen(QColor("white"))
-        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
-        p.end()
-        return QIcon(pm)
 
     def got_airing(self, aired):
         if aired:
@@ -1944,7 +2601,7 @@ class Player(QMainWindow):
 
     def forget_show(self, key):
         """Borra la serie del historial, con sus repetidos de otras webs (si no, reaparecería con el otro nombre)."""
-        for host, show, _ in next((g for g in self.groups() if any(r[:2] == key for r in g)), []):
+        for host, show, _ in next((g for g in self.home_groups() if any(r[:2] == key for r in g)), []):
             self.hist.get(host, {}).pop(show, None)
         for host in [h for h, shows in self.hist.items() if not shows]:
             del self.hist[host]
@@ -1993,6 +2650,8 @@ class Player(QMainWindow):
     def save_hist(self):
         config.save_history(self.hist)
         self.fill_list()
+        if self.stage.currentWidget() is self.cardpage:
+            self.fill_card()
         self.fill_tree()
         self.fill_home()
         self.fill_sched()
@@ -2014,13 +2673,13 @@ class Player(QMainWindow):
             it = QListWidgetItem(e["title"] + (f"\n{status}" if status else ""))
             it.setToolTip(f"<p>{html.escape(e['title'])}</p>")
             if done:
-                it.setForeground(QColor("#7d8494"))
+                it.setForeground(QColor(SEEN))
             img, size = (e.get("cover"), (212, 300)) if e.get("open") else (self.thumb(e), (320, 180))
             if img:
                 mark = (frac, bool(dl))
                 it.setData(Qt.ItemDataRole.UserRole, img)
                 it.setData(Qt.ItemDataRole.UserRole + 1, mark)
-                it.setIcon(self.mark(self.icon(img, True, size), *mark))
+                it.setIcon(self.mark(self.icon(img if img in self.covers else "", True, size), *mark))
             self.list.addItem(it)
         self.resume_at = None
         if self.eps and not self.eps[0].get("open"):
@@ -2050,6 +2709,19 @@ class Player(QMainWindow):
         if keep is not None:
             self.list.doItemsLayout()  # recién rellenada, la barra aún no sabe cuánto mide
             self.list.verticalScrollBar().setValue(keep)
+        if self.list.parentWidget() is not self.eppanel:
+            self.fit_card()
+
+    def load_thumbs(self):
+        """Pide solo las miniaturas a la vista: una serie puede tener más de mil episodios."""
+        seen = self.list.viewport().visibleRegion().boundingRect()
+        if seen.isEmpty() or not self.list.count():
+            return
+        size = (212, 300) if self.eps and self.eps[0].get("open") else (320, 180)
+        for k in range(self.list.count()):
+            url = self.list.item(k).data(Qt.ItemDataRole.UserRole)
+            if url and url not in self.covers and self.list.visualItemRect(self.list.item(k)).intersects(seen):
+                self.load_cover(url, size)
 
     @staticmethod
     def placeholder(w, text):
@@ -2074,14 +2746,14 @@ class Player(QMainWindow):
                 nseen = sum(1 for e in sh["eps"].values() if e["seen"])
                 si = QTreeWidgetItem(hi, [f"{show}      {nseen}/{len(sh['eps'])} vistos"])
                 si.setToolTip(0, f"<p>{html.escape(show)}</p>")
-                si.setForeground(0, QColor("#e8e8ec") if nseen < len(sh["eps"]) else QColor("#7d8494"))
+                si.setForeground(0, QColor("#e8e8ec") if nseen < len(sh["eps"]) else QColor(SEEN))
                 si.setData(0, Qt.ItemDataRole.UserRole, (host, show))
                 if sh.get("cover"):
                     si.setIcon(0, self.icon(sh["cover"], True))
                 for url, e in sorted(sh["eps"].items(), key=lambda kv: S.natural_key(kv[1]["title"] if S.is_yt(kv[0]) else kv[0])):
                     ei = QTreeWidgetItem(si, [e["title"]])
                     if e["seen"]:
-                        ei.setForeground(0, QColor("#7d8494"))
+                        ei.setForeground(0, QColor(SEEN))
                     ei.setFlags(ei.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     ei.setCheckState(0, Qt.CheckState.Checked if e["seen"] else Qt.CheckState.Unchecked)
                     ei.setData(0, Qt.ItemDataRole.UserRole, (host, show, url))
@@ -2159,6 +2831,8 @@ class Player(QMainWindow):
     def bm_save(self):
         bm.save(self.bm)
         self.fill_bm()
+        if self.card:
+            self.fill_card()
 
     def fill_bm(self):
         self.bmtree.clear()
@@ -2197,7 +2871,7 @@ class Player(QMainWindow):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         if frac:
-            bar = max(int(h) // 14, 4)
+            bar = max(int(h) // 11, 4)
             p.fillRect(QRect(0, int(h) - bar, int(w), bar), QColor(0, 0, 0, 170))
             p.fillRect(QRect(0, int(h) - bar, int(w * frac), bar), QColor("#" + COLOR[2]))
         if local:
@@ -2231,6 +2905,14 @@ class Player(QMainWindow):
                 self.next_cover()
             self.run(S.fetch_image, end, self.st, url, bad=lambda m, end=end: end(b""))
 
+    @staticmethod
+    def photo(data):
+        """Solo fotos: un SVG de la web podría leer archivos del PC o de la red."""
+        pm = QPixmap()
+        if data.startswith((b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8")):
+            pm.loadFromData(data)
+        return pm
+
     def load_cover(self, url, size=(212, 300)):
         """Miniatura opcional: solo si el host de la imagen está en la allowlist (si no, se omite)."""
         try:
@@ -2240,9 +2922,8 @@ class Player(QMainWindow):
         self.covers[url] = QIcon()  # marca "en curso"
 
         def done(data):
-            pm = QPixmap()
-            # solo fotos: un SVG de la web podría leer archivos del PC o de la red
-            if data.startswith((b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8")) and pm.loadFromData(data):
+            pm = self.photo(data)
+            if not pm.isNull():
                 w, h = size
                 pm = pm.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                 ic = self.covers[url] = QIcon(pm.copy((pm.width() - w) // 2, (pm.height() - h) // 2, w, h))  # todas del mismo tamaño
@@ -2250,9 +2931,10 @@ class Player(QMainWindow):
                 for k in range(self.list.count()):
                     if self.list.item(k).data(Qt.ItemDataRole.UserRole) == url:
                         self.list.item(k).setIcon(self.mark(ic, *self.list.item(k).data(Qt.ItemDataRole.UserRole + 1)))
-                for k in range(self.cat.count()):
-                    if (self.cat.item(k).data(Qt.ItemDataRole.UserRole) or {}).get("cover") == url:
-                        self.cat.item(k).setIcon(ic)
+                for grid in (self.cat, self.newslist):
+                    for k in range(grid.count()):
+                        if (grid.item(k).data(Qt.ItemDataRole.UserRole) or {}).get("cover") == url:
+                            grid.item(k).setIcon(ic)
                 for d in range(self.schedtree.topLevelItemCount()):
                     top = self.schedtree.topLevelItem(d)
                     for k in range(top.childCount()):
@@ -2275,8 +2957,11 @@ class Player(QMainWindow):
     def bm_open(self, it):
         d = it.data(0, Qt.ItemDataRole.UserRole)
         if d[0] == "i":
-            self.url.setText(d[1])
-            self.load()
+            self.bm_card(d[1])
+
+    def bm_card(self, url):
+        e = bm.find(self.bm, url)[1]
+        self.open_card(url, e["title"], e["cover"])
 
     def bm_remove(self):
         d = self.bm_sel()
@@ -2289,7 +2974,7 @@ class Player(QMainWindow):
         if d is None:
             m.addAction("Nueva carpeta…", lambda _=False: self.bm_new(()))
         elif d[0] == "i":
-            m.addAction("Abrir serie", lambda _=False: (self.url.setText(d[1]), self.load()))
+            m.addAction("Abrir serie", lambda _=False: self.bm_card(d[1]))
             sub = m.addMenu("Mover a…")
             hit = bm.find(self.bm, d[1])
             for p in bm.paths(self.bm):
@@ -2559,8 +3244,8 @@ class Player(QMainWindow):
 
     def dl_dialog(self, start=None, count=None):
         if self.eps and S.is_yt(self.eps[0].get("html")):  # un episodio de YouTube: su enlace pasa a «Descargar vídeos»
-            self.ytdl.add_link(self.eps[max(self.i, 0) if start is None or start is False else start]["html"])
-            return self.show_ytdl()
+            link = self.eps[max(self.i, 0) if start is None or start is False else start]["html"]
+            return self.ytdl.need_engine(lambda: (self.ytdl.add_link(link), self.show_ytdl()))
         if not self.eps or self.eps[0].get("open") or (self.eps[0].get("key") and not self.eps[0].get("html")):
             return self.status.showMessage("Abre primero una serie para elegir qué descargar", 4000)
         d = DownloadDialog(self.eps, max(self.i, 0) if start is None or start is False else start, self.st, self)
@@ -2745,7 +3430,7 @@ class Player(QMainWindow):
         for w in (self.bar, self.ctrl, self.status, self.now):
             w.setVisible(not on)
         self.notice.setVisible(not on and bool(self.notice.text()))
-        self.side.setVisible(not on and self.side_on)
+        self.sync_side()
         self.dlstrip.setVisible(self.dl_busy and not on)
         self.root_lay.setContentsMargins(*((0, 0, 0, 0) if on else (14, 12, 14, 6)))
         for lay in (self.root_lay, self.left_lay):
@@ -2831,6 +3516,7 @@ class Player(QMainWindow):
         self.seekw.show()
         if not on:
             self.ctrl.setVisible(self.stage.currentWidget() is self.video)
+            self.sync_stage()  # en la ficha no hay panel
         self.showFullScreen() if on or self.was_full else self.showMaximized() if self.was_max else self.showNormal()
         self.mouse_at, self.mouse_idle = QCursor.pos(), 0
         self.fs_timer.start() if on else self.fs_timer.stop()

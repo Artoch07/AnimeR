@@ -255,7 +255,10 @@ class MediaGateway:
                         r = _Pieces(gw.st_fn(), route[0], rng)
                     else:
                         r = S.fetch(gw.st_fn(), route[0], stream=True, referer=route[1], headers={"Range": rng} if rng else None)
-                except Exception:  # Blocked, HTTPError (p. ej. 416), red…
+                except Exception as e:  # Blocked, HTTPError, red…
+                    r = getattr(e, "response", None)
+                    if r is not None and r.status_code == 416:  # VLC mira justo al final del archivo: con un 502 daba el vídeo por terminado al reanudar
+                        return self.fail(416, r.headers.get("Content-Range"))
                     return self.fail(502)
                 with r:
                     chunks, head = r.iter_content(1 << 16), b""
@@ -286,8 +289,10 @@ class MediaGateway:
                             pass
                 self.close_connection = True
 
-            def fail(self, code):
+            def fail(self, code, rng=None):
                 self.send_response(code)
+                if rng:
+                    self.send_header("Content-Range", rng)
                 self.send_header("Content-Length", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()

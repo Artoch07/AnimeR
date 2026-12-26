@@ -14,7 +14,7 @@ import time
 
 from PyQt6.QtCore import QEvent, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFont
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
                              QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import config
@@ -135,6 +135,7 @@ class Links(QPlainTextEdit):
 
 class Panel(QScrollArea):
     line, ended = pyqtSignal(str), pyqtSignal(int)
+    changed = pyqtSignal()  # yt-dlp se está instalando, se ha instalado o se ha borrado: lo miran el menú y Ajustes
 
     def __init__(self, win):
         super().__init__()
@@ -228,6 +229,11 @@ class Panel(QScrollArea):
         self.line.connect(self.append)
         self.ended.connect(self.finished)
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        body = self.widget()
+        body.setMinimumHeight(body.layout().minimumHeightForWidth(self.viewport().width()))  # con los textos ya partidos en líneas
+
     def event(self, e):
         # escribiendo o con el foco aquí, las teclas sueltas (Espacio, N, F…) son de este panel y no del reproductor
         if e.type() == QEvent.Type.ShortcutOverride and e.key() not in (Qt.Key.Key_Escape, Qt.Key.Key_F1) and not e.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -266,28 +272,49 @@ class Panel(QScrollArea):
         """Ejecuta `then` con yt-dlp instalado; si falta, pregunta. Sin un sí no se baja nada."""
         if engine().is_file():
             return then()
-        if QMessageBox.question(self, "Descargar vídeos", "Para esto hace falta yt-dlp, un programa gratuito y aparte de AnimeR.\n\n"
-                                f"Se baja su versión oficial de github.com/yt-dlp/yt-dlp (unos {MB} MB) y se comprueba antes de usarla. "
-                                "Puedes quitarlo cuando quieras desde Ajustes.\n\n¿Instalarlo ahora?") != QMessageBox.StandardButton.Yes:
+        if self.installing:
+            return self.win.status.showMessage("«Descargar vídeos» se está descargando: espera a que termine", 6000)
+        if not self.offer():
             return self.append("Sin yt-dlp no se puede descargar. No se ha instalado nada.")
         self.lock(True)
         self.installing = True
         self.append("Instalando yt-dlp…")
+        self.changed.emit()
 
         def done(_):
             self.installing = False
             self.append("✔ yt-dlp instalado.")
             self.lock(False)
+            self.changed.emit()
             then()
 
         def bad(msg):
             self.installing = False
-            self.append(f"✖ No se pudo instalar yt-dlp. {why(msg) if why(msg) == REASONS[0][1] else msg}")
+            text = f"No se pudo instalar yt-dlp. {why(msg) if why(msg) == REASONS[0][1] else msg}"
+            self.append(f"✖ {text}")
             self.lock(False)
+            self.changed.emit()
+            self.warn(text)  # este panel puede no estar a la vista
         self.win.run(install, done, bad=bad)
 
+    def offer(self):
+        """Explica qué es y pregunta: True = descargarlo."""
+        box = QMessageBox(QMessageBox.Icon.Information, "Descargar vídeos", "Guarda en tu ordenador vídeos o solo su audio (MP3) de YouTube, TikTok, Instagram, X y otras webs, pegando el enlace.",
+                          parent=QApplication.activeWindow() or self.win)
+        box.setInformativeText(f"Funciona con yt-dlp, un programa gratuito y aparte de AnimeR. Se descarga su versión oficial de github.com/yt-dlp/yt-dlp (unos {MB} MB) y se comprueba antes de usarla.\n\n"
+                               + ("" if shutil.which("ffmpeg") else "La primera vez que lo uses te pedirá también ffmpeg (unos 80 MB).\n\n")
+                               + "Al terminar aparece «Descargar vídeos» en el menú principal. Puedes borrarlo cuando quieras desde Ajustes.")
+        yes = box.addButton("Descargar", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(yes)
+        box.exec()
+        return box.clickedButton() is yes
+
     def remove_engine(self):
-        shutil.rmtree(engine().parent)
+        try:
+            shutil.rmtree(engine().parent)
+        finally:
+            self.changed.emit()
 
     def update_engine(self):
         if self.busy():
@@ -326,7 +353,7 @@ class Panel(QScrollArea):
         self.need_engine(lambda: self.need_ffmpeg(lambda: self.begin(links)))
 
     def warn(self, text):
-        box = QMessageBox(QMessageBox.Icon.Warning, "Descargar vídeos", text, parent=self)
+        box = QMessageBox(QMessageBox.Icon.Warning, "Descargar vídeos", text, parent=QApplication.activeWindow() or self.win)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.exec()
 

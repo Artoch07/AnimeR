@@ -151,9 +151,46 @@ for text, a, b, say in (("", "", "", "al menos un enlace"), ("hola", "", "", "en
     assert say in asks[-1], asks
 p.start_at.clear(), p.end_at.clear()
 
-# primera vez: sin un sí no se baja nada; con él se instala y sigue solo
-asks.clear()
-assert "No se ha instalado nada" in go(L) and not ran and "github.com/yt-dlp/yt-dlp" in asks[0] and f"{D.MB} MB" in asks[0]
+# sin descargar no está en el menú; Ajustes explica qué es y sin un sí no se baja nada
+w.stage.setCurrentWidget(w.home)
+assert w.sec_dl.isHidden()
+d = A.SettingsDialog(w.st, w)
+shown, press = [], ["Cancelar"]
+
+
+def box_exec(box):
+    shown.append(box.text() + box.informativeText())
+    next(b for b in box.buttons() if b.text() == press[0]).click()
+
+
+with patch.object(QMessageBox, "exec", box_exec):
+    d.engine_btn.click()
+    assert not ran and d.engine_btn.isEnabled() and "github.com/yt-dlp/yt-dlp" in shown[0] and f"{D.MB} MB" in shown[0]
+    press[0] = "Descargar"
+    d.engine_btn.click()
+assert ran[0][0] is D.install and not d.engine_btn.isEnabled() and w.sec_dl.isHidden()
+assert not A.SettingsDialog(w.st, w).engine_btn.isEnabled(), "otra ventana de Ajustes tampoco lo pide dos veces"
+D.engine().parent.mkdir(parents=True, exist_ok=True)
+D.engine().write_bytes(b"MZ")
+ran[0][1](None)
+assert not w.sec_dl.isHidden() and d.engine_btn.isEnabled() and d.engine_btn.text().startswith("Borrar")
+
+# borrarlo pregunta dos veces; con un «No» en cualquiera sigue ahí
+w.show_ytdl()
+for replies, left in ((["No"], True), (["Yes", "No"], True), (["Yes", "Yes"], False)):
+    asks.clear()
+    replies = [QMessageBox.StandardButton[r] for r in replies]
+    with patch.object(QMessageBox, "question", lambda *a: (asks.append(a[2]), replies.pop(0))[1]):
+        d.engine_btn.click()
+    assert not replies and D.engine().exists() is left and w.sec_dl.isHidden() is not left
+assert w.stage.currentWidget() is w.home and d.engine_btn.text().startswith("Descargar")
+
+# si falta al usarlo, se ofrece otra vez; con un sí se instala y sigue solo
+ran.clear(), w.show_ytdl()
+yes = [False]
+p.offer = lambda: yes[0]
+assert "No se ha instalado nada" in go(L) and not ran
+yes[0] = True
 answer[0] = QMessageBox.StandardButton.Yes
 p.start()
 assert ran[0][0] is D.install and p.busy() and not p.go.isEnabled()
@@ -245,5 +282,5 @@ st = config.load_settings()
 assert st["ytdl_vq"] == 1 and st["ytdl_list"] is not before, "recuerda las opciones"
 p.proc = None
 d.engine_btn.click()
-assert not D.engine().exists() and not hasattr(A.SettingsDialog(w.st, w), "engine_btn")
+assert not D.engine().exists()
 print("OK")
